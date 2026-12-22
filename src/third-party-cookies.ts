@@ -2,8 +2,8 @@ import { isExtensionUnsupportedError } from './errors.js'
 import { createHiddenFrame } from './hidden-frame.js'
 import { resolveClient, type ClientSource, type CloudCookies, type MountHiddenFrame } from './types.js'
 
-/** Base options shared across `signOutFromCloud` overloads. */
-export type SignOutOptions = {
+/** Base options shared across `clearThirdPartyCookies` overloads. */
+export type ClearThirdPartyCookiesOptions = {
   client: ClientSource
   domains: string[]
   cookies?: CloudCookies
@@ -12,18 +12,19 @@ export type SignOutOptions = {
 }
 
 /** Structured outcome returned when `throwOnError` is omitted or `false`. */
-export type SignOutResult =
+export type ClearThirdPartyCookiesResult =
   | { cleared: true }
   | { cleared: false, reason: 'not-ready' | 'extension-unsupported' | 'failed', error?: unknown }
 
 /**
- * Removes cookies for `domains` from FKN's cloud jar using a temporary off-screen iframe.
+ * Signs out of a site by removing its cookies (`domains`) from FKN's cloud jar, through a temporary off-screen iframe.
+ * A session the viewer's own browser keeps, which the extension uses, stays: that reports `extension-unsupported`.
  * Rejects on error when `throwOnError: true`, or returns a structured outcome otherwise.
  */
-export async function signOutFromCloud(options: SignOutOptions & { throwOnError: true }): Promise<void>
-export async function signOutFromCloud(options: SignOutOptions & { throwOnError?: false }): Promise<SignOutResult>
-export async function signOutFromCloud(options: SignOutOptions & { throwOnError?: boolean }): Promise<SignOutResult | void>
-export async function signOutFromCloud(
+export async function clearThirdPartyCookies(options: ClearThirdPartyCookiesOptions & { throwOnError: true }): Promise<void>
+export async function clearThirdPartyCookies(options: ClearThirdPartyCookiesOptions & { throwOnError?: false }): Promise<ClearThirdPartyCookiesResult>
+export async function clearThirdPartyCookies(options: ClearThirdPartyCookiesOptions & { throwOnError?: boolean }): Promise<ClearThirdPartyCookiesResult | void>
+export async function clearThirdPartyCookies(
   {
     client: clientSource,
     domains,
@@ -31,11 +32,11 @@ export async function signOutFromCloud(
     mountHiddenFrame = createHiddenFrame,
     title = 'Sign out',
     throwOnError = false,
-  }: SignOutOptions & { throwOnError?: boolean },
-): Promise<SignOutResult | void> {
+  }: ClearThirdPartyCookiesOptions & { throwOnError?: boolean },
+): Promise<ClearThirdPartyCookiesResult | void> {
   const client = resolveClient(clientSource)
   if (!client) {
-    if (throwOnError) throw new Error('signOutFromCloud: @fkn/lib client is not loaded')
+    if (throwOnError) throw new Error('clearThirdPartyCookies: @fkn/lib client is not loaded')
     return { cleared: false, reason: 'not-ready' }
   }
   let remove: (() => void) | undefined

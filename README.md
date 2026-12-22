@@ -1,6 +1,6 @@
 # @banou/fkn-3p-auth
 
-Shared third-party authentication helpers built on `@fkn/lib`: window sign-in orchestration (`openAuthWindow`), cloud jar sign-out (`signOutFromCloud`), hidden-frame session checks (`verifyHiddenSession`), cross-tab session coordination (`createSessionSync`), and Google / YouTube sign-in helpers (`@banou/fkn-3p-auth/google`).
+Shared third-party authentication helpers built on `@fkn/lib`: window sign-in orchestration (`openAuthWindow`), clearing a site's cookies in the cloud jar (`clearThirdPartyCookies`), hidden-frame session checks (`verifyHiddenSession`), cross-tab session coordination (`createSessionSync`), and Google / YouTube sign-in helpers (`@banou/fkn-3p-auth/google`).
 
 ## Install
 
@@ -50,14 +50,14 @@ const outcome = await openAuthWindow(youtubeAuthAdapter(), {
 })
 ```
 
-### `signOutFromCloud(options)`
+### `clearThirdPartyCookies(options)`
 
-Clears cookies for `domains` on FKN's cloud jar using an off-screen hidden iframe and removes the iframe in `finally`.
+Signs out of a site by clearing its cookies (`domains`) in FKN's cloud jar, through an off-screen hidden iframe that is removed in `finally`. A session the viewer's own browser keeps, which the extension uses, stays: the result is then `{ cleared: false, reason: 'extension-unsupported' }`.
 
 ```ts
-import { signOutFromCloud } from '@banou/fkn-3p-auth'
+import { clearThirdPartyCookies } from '@banou/fkn-3p-auth'
 
-await signOutFromCloud({
+await clearThirdPartyCookies({
   client,
   domains: ['www.youtube.com', 'accounts.google.com'],
   throwOnError: true,

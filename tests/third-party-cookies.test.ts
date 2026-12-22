@@ -2,7 +2,7 @@ import type { FknClient } from '../src'
 
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { signOutFromCloud } from '../src'
+import { clearThirdPartyCookies } from '../src'
 
 const fakes = ({
   clear = async () => {},
@@ -26,11 +26,11 @@ const fakes = ({
   }
 }
 
-describe('signOutFromCloud', () => {
+describe('clearThirdPartyCookies', () => {
   it('attaches on persistent jar, clears cookies for the given domains, and removes the iframe', async () => {
     const { iframe, remove, mountHiddenFrame, clearCookies, attachFrame, client } = fakes()
 
-    const result = await signOutFromCloud({
+    const result = await clearThirdPartyCookies({
       client,
       domains: ['www.youtube.com', 'accounts.google.com'],
       mountHiddenFrame,
@@ -49,14 +49,14 @@ describe('signOutFromCloud', () => {
   })
 
   it('returns structured failure outcomes and still cleans up the iframe when throwOnError is false', async () => {
-    expect(await signOutFromCloud({ client: () => undefined, domains: ['anilist.co'] })).toEqual({
+    expect(await clearThirdPartyCookies({ client: () => undefined, domains: ['anilist.co'] })).toEqual({
       cleared: false,
       reason: 'not-ready',
     })
 
     const missingDom = new Error('DOM unavailable')
     expect(
-      await signOutFromCloud({
+      await clearThirdPartyCookies({
         client: fakes().client,
         domains: ['anilist.co'],
         mountHiddenFrame: () => { throw missingDom },
@@ -68,7 +68,7 @@ describe('signOutFromCloud', () => {
     })
 
     const runtimeThrowFlag = false as boolean
-    const dynamicRes = await signOutFromCloud({
+    const dynamicRes = await clearThirdPartyCookies({
       client: fakes().client,
       domains: ['anilist.co'],
       mountHiddenFrame: fakes().mountHiddenFrame,
@@ -82,7 +82,7 @@ describe('signOutFromCloud', () => {
     })
     const ext = fakes({ refuse: extUnsupported })
     expect(
-      await signOutFromCloud({
+      await clearThirdPartyCookies({
         client: ext.client,
         domains: ['anilist.co'],
         mountHiddenFrame: ext.mountHiddenFrame,
@@ -97,7 +97,7 @@ describe('signOutFromCloud', () => {
     const timeout = new Error('render proxy did not answer')
     const failed = fakes({ clear: async () => { throw timeout } })
     expect(
-      await signOutFromCloud({
+      await clearThirdPartyCookies({
         client: failed.client,
         domains: ['myanimelist.net'],
         mountHiddenFrame: failed.mountHiddenFrame,
@@ -113,7 +113,7 @@ describe('signOutFromCloud', () => {
   it('throws and removes the iframe when throwOnError is true', async () => {
     const failed = fakes({ clear: async () => { throw new Error('clear failed') } })
     await expect(
-      signOutFromCloud({
+      clearThirdPartyCookies({
         client: failed.client,
         domains: ['app.trakt.tv'],
         mountHiddenFrame: failed.mountHiddenFrame,
@@ -123,7 +123,7 @@ describe('signOutFromCloud', () => {
     expect(failed.remove).toHaveBeenCalledTimes(1)
 
     await expect(
-      signOutFromCloud({
+      clearThirdPartyCookies({
         client: () => undefined,
         domains: ['app.trakt.tv'],
         throwOnError: true,

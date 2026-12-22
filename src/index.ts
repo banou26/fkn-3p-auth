@@ -1,5 +1,9 @@
 export { openAuthWindow, type OpenAuthWindowOptions } from './window.js'
-export { signOutFromCloud, type SignOutOptions, type SignOutResult } from './cloud-sign-out.js'
+export {
+  clearThirdPartyCookies,
+  type ClearThirdPartyCookiesOptions,
+  type ClearThirdPartyCookiesResult,
+} from './third-party-cookies.js'
 export { verifyHiddenSession, type VerifyHiddenSessionOptions } from './hidden-session.js'
 export {
   assertPermissionReasons,
