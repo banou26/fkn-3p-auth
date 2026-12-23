@@ -15,7 +15,10 @@ export type GooglePasskeyAssistMode = 'cloud-only' | 'always' | 'off'
 /** Controls when rejected-browser ("may not be secure") assists run during Google sign-in. */
 export type GoogleRejectedBrowserAssistMode = 'cloud-only' | 'always' | 'off'
 
-/** DOM selectors and severity-0 CSS used by Google passkey fallback assists. */
+/**
+ * DOM selectors and severity-0 CSS used by Google passkey fallback assists. Each selector may match only while its
+ * screen is open: the assists ask whether it is in the document, not whether it is visible.
+ */
 export type GooglePasskeySelectors = {
   passkeyPrompt: string
   selectionList: string
@@ -24,7 +27,8 @@ export type GooglePasskeySelectors = {
 }
 
 /**
- * DOM selectors and severity-0 CSS used to hide and recover from Google's rejected-browser screen.
+ * DOM selectors and severity-0 CSS used to hide and recover from Google's rejected-browser screen, which counts as open
+ * while `marker` and `retry` are in the document.
  * Override `hideCss` and `revealCss` together so the reveal fallback undoes custom hide rules.
  */
 export type GoogleRejectedBrowserSelectors = {
@@ -96,7 +100,6 @@ export type GoogleAuthAdapterOptions<TSession = void> = {
 const DEFAULT_MAX_TRY_ANOTHER_WAY_CLICKS = 2
 const DEFAULT_MAX_REJECTED_BROWSER_RETRIES = 2
 const DEFAULT_STEP_COOLDOWN_MS = 3_000
-const IS_VISIBLE_TIMEOUT_MS = 250
 const GOOGLE_ACCOUNTS_ORIGIN = 'https://accounts.google.com'
 
 // An empty origin is unknown (the extension does not report it), so the step runs as it would unscoped.
@@ -112,25 +115,16 @@ const normalizeRetryCap = (value: number | undefined, fallback: number): number 
   return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
 }
 
-// `@fkn/lib`'s `isVisible()` retries to the deadline when zero elements match; probing `count()` first avoids stalling `onTick`.
-const isLocatorVisible = async (frame: WindowFrame, selector: string): Promise<boolean> => {
-  if (!selector) return false
-  const locator = frame.locator(selector)
-  if (await locator.count() === 0) return false
-  try {
-    return await locator.first().isVisible({ timeout: IS_VISIBLE_TIMEOUT_MS })
-  } catch (error) {
-    if ((error as { name?: unknown } | null)?.name === 'TimeoutError') return false
-    throw error
-  }
-}
+// Not `isVisible()`: FKN refuses that on a page an app styled and someone typed on, as Google's is from the email on. Google
+// takes a screen out of the document as it leaves it (seen 2026-12-23, also with Back and Forward).
+const isThere = async (frame: WindowFrame, selector: string): Promise<boolean> =>
+  await frame.locator(selector).count() > 0
 
 /**
  * Builds an `AuthAdapter` for Google-backed sign-in flows across `@fkn/lib`:
  * - Includes `accounts.google.com` in `domains` by default so popup assists stay inside scope.
  * - Requests `'interaction'` only by default (never `'evaluation'` on `accounts.google.com`).
- * - Clicks `loginLinkSelector` once, only while the window shows the `entryUrl` origin, via a
- *   severity-0 visibility check and locator click.
+ * - Clicks `loginLinkSelector` once it is there, only while the window shows the `entryUrl` origin.
  * - On `accounts.google.com` only, hides Google's rejected-browser screen via severity-0
  *   `addStyleTag`, clicks `"Try again"` (`a[href*="/restart"]`) with cooldown and retry cap, and
  *   reveals the screen after cooldown if still rejected past the retry budget.
@@ -220,7 +214,7 @@ export const createGoogleAuthAdapter = <TSession = void>(
     },
     onTick: async (ctx) => {
       if (loginLinkSelector && isOn(ctx.origin, entryOrigin)) {
-        if (await isLocatorVisible(ctx.frame, loginLinkSelector)) {
+        if (await isThere(ctx.frame, loginLinkSelector)) {
           await ctx.once('click-service-login', async () => {
             await ctx.frame.locator(loginLinkSelector).first().click({ reason: interactionReason })
           })
@@ -235,8 +229,8 @@ export const createGoogleAuthAdapter = <TSession = void>(
         rejectedSelectors.retry
       ) {
         if (
-          await isLocatorVisible(ctx.frame, rejectedSelectors.marker) &&
-          await isLocatorVisible(ctx.frame, rejectedSelectors.retry)
+          await isThere(ctx.frame, rejectedSelectors.marker) &&
+          await isThere(ctx.frame, rejectedSelectors.retry)
         ) {
           const clicks = rejectedBrowserClicks.get(ctx.frame) ?? 0
           const gen = currentDocGen.get(ctx.frame) ?? 0
@@ -282,9 +276,9 @@ export const createGoogleAuthAdapter = <TSession = void>(
       const clicks = tryAnotherWayClicks.get(ctx.frame) ?? 0
       if (clicks >= maxTryAnotherWayClicks) return
 
-      if (await isLocatorVisible(ctx.frame, selectors.selectionList)) return
-      if (!(await isLocatorVisible(ctx.frame, selectors.passkeyPrompt))) return
-      if (!(await isLocatorVisible(ctx.frame, selectors.tryAnotherWay))) return
+      if (await isThere(ctx.frame, selectors.selectionList)) return
+      if (!(await isThere(ctx.frame, selectors.passkeyPrompt))) return
+      if (!(await isThere(ctx.frame, selectors.tryAnotherWay))) return
 
       await ctx.cooldown('google-try-another-way', stepCooldownMs, async () => {
         const current = tryAnotherWayClicks.get(ctx.frame) ?? 0

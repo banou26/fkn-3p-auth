@@ -1,6 +1,6 @@
 import type { WindowFrame } from '@fkn/lib'
 
-import { isLocatorInvalid, isLocatorUnsupported, isPermissionDenied, LOCATOR_INVALID } from '@fkn/lib'
+import { isLocatorInvalid, isLocatorUnsupported, isPermissionDenied, LOCATOR_DENIED, LOCATOR_INVALID } from '@fkn/lib'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { openAuthWindow, type FknClient } from '../src'
@@ -21,15 +21,7 @@ type FakePageState = {
   avatarCount: number
 }
 
-type FakeWindowOptions = {
-  backend?: 'cloud' | 'extension'
-  strictIsVisible?: boolean
-}
-
-const fakeGoogleWindow = (backendOrOptions: 'cloud' | 'extension' | FakeWindowOptions = 'cloud') => {
-  const { backend = 'cloud', strictIsVisible = false } = typeof backendOrOptions === 'string'
-    ? { backend: backendOrOptions }
-    : backendOrOptions
+const fakeGoogleWindow = (backend: 'cloud' | 'extension' = 'cloud') => {
   const page: FakePageState = {
     visible: new Set(['a[href*="ServiceLogin"]']),
     avatarCount: 0,
@@ -40,28 +32,27 @@ const fakeGoogleWindow = (backendOrOptions: 'cloud' | 'extension' | FakeWindowOp
   const clicks: { selector: string, reason?: string }[] = []
   const styles: { content?: string }[] = []
   const evaluate = vi.fn(async () => undefined)
-  const addStyleTag = vi.fn(async (opts: { content?: string }) => { styles.push(opts) })
+  let styled = false
+  const addStyleTag = vi.fn(async (opts: { content?: string }) => {
+    styles.push(opts)
+    styled = true
+  })
   const close = vi.fn(async () => { resolveClosed() })
   const goto = vi.fn(async () => {})
-  const isVisibleCalls: string[] = []
-  const timeoutSelectors = new Set<string>()
   const fatalErrorSelectors = new Map<string, Error>()
 
   const makeLocator = (selector: string) => ({
     first: () => makeLocator(selector),
+    // FKN's rule for a page that was styled and typed on: this person is always typing
     isVisible: async () => {
-      isVisibleCalls.push(selector)
-      const fatal = fatalErrorSelectors.get(selector)
-      if (fatal) throw fatal
-      if (timeoutSelectors.has(selector)) {
-        throw Object.assign(new Error('No elements found'), { name: 'TimeoutError' })
-      }
-      if (strictIsVisible && !page.visible.has(selector)) {
-        throw Object.assign(new Error('No elements found'), { name: 'TimeoutError' })
-      }
+      if (styled) throw Object.assign(new Error('isVisible: not on a styled page someone typed on'), { name: LOCATOR_DENIED })
       return page.visible.has(selector)
     },
-    count: async () => (selector === '#avatar-btn' ? page.avatarCount : page.visible.has(selector) ? 1 : 0),
+    count: async () => {
+      const fatal = fatalErrorSelectors.get(selector)
+      if (fatal) throw fatal
+      return selector === '#avatar-btn' ? page.avatarCount : page.visible.has(selector) ? 1 : 0
+    },
     click: vi.fn(async (opts?: { reason?: string }) => {
       clicks.push({ selector, ...(opts?.reason ? { reason: opts.reason } : {}) })
     }),
@@ -94,10 +85,9 @@ const fakeGoogleWindow = (backendOrOptions: 'cloud' | 'extension' | FakeWindowOp
     styles,
     evaluate,
     addStyleTag,
-    isVisibleCalls,
-    timeoutSelectors,
     fatalErrorSelectors,
     emitDocument: (origin: string) => {
+      styled = false
       for (const listener of docListeners) listener({ type: 'document', origin })
     },
   }
@@ -585,44 +575,38 @@ describe('Google auth adapter', () => {
     expect(await blankCssRun).toEqual({ status: 'authed', backend: 'cloud' })
   })
 
-  it('probes count before strict isVisible, survives TimeoutError in the same tick, and propagates fatal errors', async () => {
-    const strictWin = fakeGoogleWindow({ backend: 'cloud', strictIsVisible: true })
-    strictWin.page.visible.clear()
-    strictWin.goto.mockImplementation(async () => {
-      strictWin.emitDocument('https://accounts.google.com')
-    })
-    const adapter = createGoogleAuthAdapter({
+  it('presses Try again and Try another way on a page it styled, where FKN refuses to say what is visible', async () => {
+    const win = fakeGoogleWindow('cloud')
+    win.page.visible.clear()
+    win.goto.mockImplementation(async () => { win.emitDocument('https://accounts.google.com') })
+    const run = openAuthWindow(createGoogleAuthAdapter({
       pollMs: 1,
-      stepCooldownMs: 50,
       selectors: {
         passkeyPrompt: '.passkey-prompt',
         selectionList: '.challenge-selection',
         tryAnotherWay: 'button.try-another',
       },
-    })
-    const run = openAuthWindow(adapter, {
-      client: clientWith(vi.fn(async () => strictWin.frame)),
-      now: () => 1_000,
-    })
+    }), { client: clientWith(vi.fn(async () => win.frame)), now: () => 1_000 })
+    await vi.waitFor(() => expect(win.addStyleTag).toHaveBeenCalledTimes(1))
+    await expect(win.frame.locator('body').isVisible()).rejects.toThrow('styled page')
 
-    // Clean identifier screen must settle via count() without invoking strict isVisible().
-    await new Promise((resolve) => setTimeout(resolve, 25))
-    expect(strictWin.isVisibleCalls).toEqual([])
+    win.page.visible.add(GOOGLE_REJECTED_BROWSER_SELECTORS.marker)
+    win.page.visible.add(GOOGLE_REJECTED_BROWSER_SELECTORS.retry)
+    await vi.waitFor(() => expect(win.clicks.map(click => click.selector)).toEqual([GOOGLE_REJECTED_BROWSER_SELECTORS.retry]))
 
-    // Persistent TimeoutError on marker.isVisible() must resolve false so passkey fallback still clicks in the same tick.
-    strictWin.timeoutSelectors.add(GOOGLE_REJECTED_BROWSER_SELECTORS.marker)
-    strictWin.page.visible.add(GOOGLE_REJECTED_BROWSER_SELECTORS.marker)
-    strictWin.page.visible.add('.passkey-prompt')
-    strictWin.page.visible.add('button.try-another')
-    await vi.waitFor(() => expect(strictWin.clicks).toEqual([{
-      selector: 'button.try-another',
-      reason: DEFAULT_GOOGLE_INTERACTION_REASON,
-    }]))
+    win.page.visible.clear()
+    win.page.visible.add('.passkey-prompt')
+    win.page.visible.add('button.try-another')
+    await vi.waitFor(() => expect(win.clicks.map(click => click.selector)).toEqual([
+      GOOGLE_REJECTED_BROWSER_SELECTORS.retry,
+      'button.try-another',
+    ]))
 
-    strictWin.page.avatarCount = 1
+    win.page.avatarCount = 1
     expect(await run).toEqual({ status: 'authed', backend: 'cloud' })
+  })
 
-    // Fatal locator errors in isLocatorVisible and in onTick's fallback addStyleTag fail the window immediately.
+  it('fails the window at once on an error that no later tick gets past', async () => {
     const fatalLocatorErr = Object.assign(new Error('invalid selector'), { name: LOCATOR_INVALID })
     const fatalLocatorWin = fakeGoogleWindow('cloud')
     fatalLocatorWin.page.visible.clear()
