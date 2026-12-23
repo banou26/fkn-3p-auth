@@ -9,6 +9,10 @@ export const DEFAULT_GOOGLE_DOMAINS: readonly string[] = ['www.youtube.com', 'ac
 /** Default concise `'interaction'` reason shown inside the FKN permission prompt. */
 export const DEFAULT_GOOGLE_INTERACTION_REASON = 'Help navigate Google sign-in steps'
 
+// FKN counts a question by a text, or by a piece of a link or a label, as reading the page, and these windows never ask the person
+// for that. So the defaults here name parts of a page, as seen signed out on 2026-12-24. This one is "Sign in" at YouTube's top.
+const YOUTUBE_LOGIN_LINK = 'ytd-masthead ytd-button-renderer a'
+
 /** Controls when passkey fallback assists run during Google sign-in. */
 export type GooglePasskeyAssistMode = 'cloud-only' | 'always' | 'off'
 
@@ -28,7 +32,7 @@ export type GooglePasskeySelectors = {
 
 /**
  * DOM selectors and severity-0 CSS used to hide and recover from Google's rejected-browser screen, which counts as open
- * while `marker` and `retry` are in the document.
+ * while `marker` and `retry` are in the document. Name parts of the page: FKN refuses a text, or a piece of a link or a label.
  * Override `hideCss` and `revealCss` together so the reveal fallback undoes custom hide rules.
  */
 export type GoogleRejectedBrowserSelectors = {
@@ -55,8 +59,11 @@ const buildRejectedHideCss = (marker: string, retry: string): string =>
 const buildRejectedRevealCss = (marker: string, retry: string): string =>
   `html body:has(${marker}):has(${retry}) > * { opacity: 1 !important; pointer-events: auto !important; }`
 
-const DEFAULT_REJECTED_MARKER = 'a[href*="accounts/answer/7675428"]'
-const DEFAULT_REJECTED_RETRY = 'a[href*="/restart"]'
+// `/v3/signin/rejected` has some 70 refusals, each in two builds: "Try again" is `a#next` in one and a link inside `#next` in the
+// other, and `ngKiOe` is the help link in both. That link stands in the first of several paragraphs, with "Try again" below, only
+// here and for an account of a company whose domain nobody verified (all of them opened on 2026-12-24).
+const DEFAULT_REJECTED_MARKER = ':first-child:not(:only-child) > a[jsname="ngKiOe"]'
+const DEFAULT_REJECTED_RETRY = 'a#next, #next a'
 
 /**
  * Default locale-independent selectors and severity-0 CSS for Google's `/v3/signin/rejected`
@@ -126,8 +133,8 @@ const isThere = async (frame: WindowFrame, selector: string): Promise<boolean> =
  * - Requests `'interaction'` only by default (never `'evaluation'` on `accounts.google.com`).
  * - Clicks `loginLinkSelector` once it is there, only while the window shows the `entryUrl` origin.
  * - On `accounts.google.com` only, hides Google's rejected-browser screen via severity-0
- *   `addStyleTag`, clicks `"Try again"` (`a[href*="/restart"]`) with cooldown and retry cap, and
- *   reveals the screen after cooldown if still rejected past the retry budget.
+ *   `addStyleTag`, clicks `"Try again"` with cooldown and retry cap, and reveals the screen after
+ *   cooldown if still rejected past the retry budget.
  * - On `accounts.google.com` only, optionally hides passkey rows on `/challenge/selection` via
  *   severity-0 `addStyleTag` and clicks `"Try another way"` on passkey screens with selection guard,
  *   cooldown, and per-window cap when selectors are configured and `assistPasskey` applies.
@@ -139,7 +146,7 @@ export const createGoogleAuthAdapter = <TSession = void>(
   const interactionReason = options.interactionReason ?? DEFAULT_GOOGLE_INTERACTION_REASON
   assertPermissionReasons([{ category: 'interaction', reason: interactionReason }])
 
-  const loginLinkSelector = options.loginLinkSelector ?? 'a[href*="ServiceLogin"]'
+  const loginLinkSelector = options.loginLinkSelector ?? YOUTUBE_LOGIN_LINK
   const signedInSelector = options.signedInSelector ?? '#avatar-btn'
   const assistPasskey = options.assistPasskey ?? 'cloud-only'
   const hidePasskeyChoices = options.hidePasskeyChoices ?? true
@@ -297,11 +304,4 @@ export const createGoogleAuthAdapter = <TSession = void>(
 export const youtubeAuthAdapter = <TSession = void>(
   options: GoogleAuthAdapterOptions<TSession> = {},
 ): AuthAdapter<TSession> =>
-  createGoogleAuthAdapter({
-    id: 'youtube',
-    entryUrl: 'https://www.youtube.com/',
-    domains: [...DEFAULT_GOOGLE_DOMAINS],
-    loginLinkSelector: 'a[href*="ServiceLogin"]',
-    signedInSelector: '#avatar-btn',
-    ...options,
-  })
+  createGoogleAuthAdapter({ id: 'youtube', ...options })

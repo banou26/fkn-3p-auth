@@ -21,9 +21,17 @@ type FakePageState = {
   avatarCount: number
 }
 
+const SIGN_IN_LINK = 'ytd-masthead ytd-button-renderer a'
+
+// FKN counts a question by a text, or by a link or a label or a piece of one, as reading the page, which this window never asked for
+const assertAsksByPart = (selector: string) => {
+  if (!/[*^$~|]=|\[\s*(?:href|src|title|alt|aria-label)|text/i.test(selector)) return
+  throw Object.assign(new Error(`${selector}: reads the page`), { name: LOCATOR_DENIED })
+}
+
 const fakeGoogleWindow = (backend: 'cloud' | 'extension' = 'cloud') => {
   const page: FakePageState = {
-    visible: new Set(['a[href*="ServiceLogin"]']),
+    visible: new Set([SIGN_IN_LINK]),
     avatarCount: 0,
   }
   const docListeners = new Set<(event: { type: 'document', origin: string }) => void>()
@@ -49,11 +57,13 @@ const fakeGoogleWindow = (backend: 'cloud' | 'extension' = 'cloud') => {
       return page.visible.has(selector)
     },
     count: async () => {
+      assertAsksByPart(selector)
       const fatal = fatalErrorSelectors.get(selector)
       if (fatal) throw fatal
       return selector === '#avatar-btn' ? page.avatarCount : page.visible.has(selector) ? 1 : 0
     },
     click: vi.fn(async (opts?: { reason?: string }) => {
+      assertAsksByPart(selector)
       clicks.push({ selector, ...(opts?.reason ? { reason: opts.reason } : {}) })
     }),
   })
@@ -117,7 +127,7 @@ describe('Google auth adapter', () => {
     })
 
     await vi.waitFor(() => expect(win.clicks.length).toBe(1))
-    expect(win.clicks).toEqual([{ selector: 'a[href*="ServiceLogin"]', reason: DEFAULT_GOOGLE_INTERACTION_REASON }])
+    expect(win.clicks).toEqual([{ selector: SIGN_IN_LINK, reason: DEFAULT_GOOGLE_INTERACTION_REASON }])
     expect(win.evaluate).not.toHaveBeenCalled()
 
     // Ensure another tick on Google login does not re-click or require evaluation.
@@ -303,10 +313,10 @@ describe('Google auth adapter', () => {
 
   it('exports default locale-independent rejected-browser selectors and hides then auto-clicks Try again on accounts.google.com', async () => {
     expect(GOOGLE_REJECTED_BROWSER_SELECTORS).toEqual({
-      marker: 'a[href*="accounts/answer/7675428"]',
-      retry: 'a[href*="/restart"]',
-      hideCss: 'body:has(a[href*="accounts/answer/7675428"]):has(a[href*="/restart"]) > * { opacity: 0 !important; pointer-events: none !important; }',
-      revealCss: 'html body:has(a[href*="accounts/answer/7675428"]):has(a[href*="/restart"]) > * { opacity: 1 !important; pointer-events: auto !important; }',
+      marker: ':first-child:not(:only-child) > a[jsname="ngKiOe"]',
+      retry: 'a#next, #next a',
+      hideCss: 'body:has(:first-child:not(:only-child) > a[jsname="ngKiOe"]):has(a#next, #next a) > * { opacity: 0 !important; pointer-events: none !important; }',
+      revealCss: 'html body:has(:first-child:not(:only-child) > a[jsname="ngKiOe"]):has(a#next, #next a) > * { opacity: 1 !important; pointer-events: auto !important; }',
     })
 
     const win = fakeGoogleWindow('cloud')
