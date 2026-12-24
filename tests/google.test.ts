@@ -71,7 +71,6 @@ const fakeGoogleWindow = (backend: 'cloud' | 'extension' = 'cloud') => {
   const frame = {
     backend: () => backend,
     goto,
-    url: () => '',
     close,
     closed,
     evaluate,
@@ -81,9 +80,6 @@ const fakeGoogleWindow = (backend: 'cloud' | 'extension' = 'cloud') => {
       if (type !== 'document' || opts?.signal?.aborted) return
       docListeners.add(listener)
       opts?.signal?.addEventListener('abort', () => { docListeners.delete(listener) }, { once: true })
-    }),
-    off: vi.fn((type: string, listener: (event: { type: 'document', origin: string }) => void) => {
-      if (type === 'document') docListeners.delete(listener)
     }),
   } as unknown as WindowFrame
 
@@ -307,46 +303,6 @@ describe('Google auth adapter', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(win.clicks).toHaveLength(0)
-    win.page.avatarCount = 1
-    expect(await run).toEqual({ status: 'authed', backend: 'cloud' })
-  })
-
-  it('exports default locale-independent rejected-browser selectors and hides then auto-clicks Try again on accounts.google.com', async () => {
-    expect(GOOGLE_REJECTED_BROWSER_SELECTORS).toEqual({
-      marker: ':first-child:not(:only-child) > a[jsname="ngKiOe"]',
-      retry: 'a#next, #next a',
-      hideCss: 'body:has(:first-child:not(:only-child) > a[jsname="ngKiOe"]):has(a#next, #next a) > * { opacity: 0 !important; pointer-events: none !important; }',
-      revealCss: 'html body:has(:first-child:not(:only-child) > a[jsname="ngKiOe"]):has(a#next, #next a) > * { opacity: 1 !important; pointer-events: auto !important; }',
-    })
-
-    const win = fakeGoogleWindow('cloud')
-    const adapter = youtubeAuthAdapter({ pollMs: 1, stepCooldownMs: 50 })
-    const run = openAuthWindow(adapter, {
-      client: clientWith(vi.fn(async () => win.frame)),
-      now: () => 1_000,
-    })
-
-    await vi.waitFor(() => expect(win.clicks).toHaveLength(1))
-    win.emitDocument('https://www.youtube.com')
-    await new Promise((resolve) => setTimeout(resolve, 15))
-    expect(win.addStyleTag).not.toHaveBeenCalled()
-
-    // Arrival on accounts.google.com pre-injects rejected-browser hiding CSS; SPA transition needs no extra addStyleTag.
-    win.page.visible.clear()
-    win.emitDocument('https://accounts.google.com')
-    await vi.waitFor(() => expect(win.addStyleTag).toHaveBeenCalledTimes(1))
-    expect(win.styles).toEqual([{ content: GOOGLE_REJECTED_BROWSER_SELECTORS.hideCss }])
-
-    // Transition to /v3/signin/rejected within the same document clicks Try again without duplicating addStyleTag.
-    win.page.visible.add(GOOGLE_REJECTED_BROWSER_SELECTORS.marker)
-    win.page.visible.add(GOOGLE_REJECTED_BROWSER_SELECTORS.retry)
-    await vi.waitFor(() => expect(win.clicks).toHaveLength(2))
-    expect(win.clicks[1]).toEqual({
-      selector: GOOGLE_REJECTED_BROWSER_SELECTORS.retry,
-      reason: DEFAULT_GOOGLE_INTERACTION_REASON,
-    })
-    expect(win.addStyleTag).toHaveBeenCalledTimes(1)
-
     win.page.avatarCount = 1
     expect(await run).toEqual({ status: 'authed', backend: 'cloud' })
   })

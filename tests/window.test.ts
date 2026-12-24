@@ -37,12 +37,10 @@ const fakeWindow = ({
   backend = 'cloud',
   commitMs = 0,
   gotoImpl,
-  isVisibleImpl,
 }: {
   backend?: 'cloud' | 'extension' | undefined
   commitMs?: number
   gotoImpl?: (url: string, options?: unknown) => Promise<void>
-  isVisibleImpl?: (selector: string) => Promise<boolean>
 } = {}): FakeWindowControl => {
   const events: string[] = []
   const docListeners = new Set<(event: { type: 'document', origin: string }) => void>()
@@ -67,31 +65,17 @@ const fakeWindow = ({
     if (gotoImpl) await gotoImpl(url, options)
   })
 
-  const makeLocator = (selector: string) => ({
-    first: () => makeLocator(selector),
-    isVisible: async () => (isVisibleImpl ? isVisibleImpl(selector) : false),
-    count: async () => ((isVisibleImpl && (await isVisibleImpl(selector))) ? 1 : 0),
-    click: vi.fn(async () => {}),
-  })
-
   const frame = {
     backend: () => backend,
     goto,
-    url: () => '',
     close,
     closed,
-    addStyleTag: vi.fn(async () => {}),
-    evaluate: vi.fn(async () => undefined),
-    locator: (selector: string) => makeLocator(selector),
     on: vi.fn((type: string, listener: (event: { type: 'document', origin: string }) => void, opts?: { signal?: AbortSignal }) => {
       if (type !== 'document' || opts?.signal?.aborted) return
       docListeners.add(listener)
       opts?.signal?.addEventListener('abort', () => {
         docListeners.delete(listener)
       }, { once: true })
-    }),
-    off: vi.fn((type: string, listener: (event: { type: 'document', origin: string }) => void) => {
-      if (type === 'document') docListeners.delete(listener)
     }),
   } as unknown as WindowFrame
 
