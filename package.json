@@ -38,7 +38,7 @@
     }
   },
   "devDependencies": {
-    "@fkn/lib": "^0.9.113",
+    "@fkn/lib": "^0.9.115",
     "@types/node": "^25.9.5",
     "happy-dom": "21.0.4",
     "typescript": "^7.0.2",
