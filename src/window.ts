@@ -7,6 +7,8 @@ import {
   isExtensionUnsupportedError,
   isFrameWindowBlockedError,
   isFrameWindowRefusedError,
+  isSyncUnsupportedError,
+  isWindowGoneError,
   timeoutError,
 } from './errors.js'
 import { clampDelay } from './timers.js'
@@ -19,6 +21,7 @@ import {
   type ClientSource,
   type CloudCookies,
   type FknClient,
+  type SyncSelection,
 } from './types.js'
 
 const DEFAULT_POLL_MS = 1_000
@@ -50,11 +53,18 @@ const resolvePermissions = (
   return [...list]
 }
 
+// The person's own browser keeps a native sign-in, and FKN refuses a selection there.
+const selectionFor = (adapter: Pick<AuthAdapter<unknown>, 'sync'>, cookies: AttachCookies): SyncSelection | undefined =>
+  cookies === 'native' ? undefined : adapter.sync
+
 const buildAttachOptions = (
-  adapter: Pick<AuthAdapter<unknown>, 'domains' | 'window' | 'permissions'>,
+  adapter: Pick<AuthAdapter<unknown>, 'entryUrl' | 'domains' | 'window' | 'permissions' | 'sync'>,
   cookies: AttachCookies,
 ): AttachWindowOptions => {
+  const sync = selectionFor(adapter, cookies)
   const window = {
+    // a selection is for the site of the page the window opens on, and FKN refuses it on a blank one
+    ...(sync === undefined ? {} : { url: adapter.entryUrl }),
     ...(adapter.window?.width === undefined ? {} : { width: adapter.window.width }),
     ...(adapter.window?.height === undefined ? {} : { height: adapter.window.height }),
   }
@@ -63,12 +73,15 @@ const buildAttachOptions = (
     window,
     domains: [...adapter.domains],
     cookies,
+    ...(sync === undefined ? {} : { sync }),
     ...(permissions ? { permissions } : {}),
   }
 }
 
 const classifyAttachError = <TSession>(error: unknown): AuthOutcome<TSession> => {
   if (isFrameWindowBlockedError(error)) return { status: 'blocked' }
+  if (isWindowGoneError(error)) return { status: 'closed', error }
+  if (isSyncUnsupportedError(error)) return { status: 'unsupported', reason: 'fkn-outdated', error }
   if (isExtensionUnsupportedError(error)) {
     return { status: 'unsupported', reason: 'extension-unsupported', error }
   }
@@ -118,6 +131,17 @@ const bounded = <T>(ms: number, signal: AbortSignal, step: string, read: () => P
   })
 }
 
+// `attachFrame` takes no signal, so an abort is answered at once, and a window that is still opening closes as soon as it is handed over.
+const unlessAborted = (attaching: Promise<WindowFrame>, signal: AbortSignal | undefined): Promise<WindowFrame | undefined> =>
+  new Promise((resolve, reject) => {
+    const onAbort = () => {
+      resolve(undefined)
+      attaching.then((frame) => frame.close()).catch(() => {})
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    attaching.then(resolve, reject).finally(() => signal?.removeEventListener('abort', onAbort))
+  })
+
 const runAttachedWindow = async <TSession>(
   adapter: AuthAdapter<TSession>,
   options: OpenAuthWindowOptions,
@@ -127,14 +151,14 @@ const runAttachedWindow = async <TSession>(
   attaching: Promise<WindowFrame>,
 ): Promise<AuthOutcome<TSession>> => {
   let activeCookies = initialCookies
-  let frame: WindowFrame
+  let attached: WindowFrame | undefined
   try {
-    frame = await attaching
+    attached = await unlessAborted(attaching, options.signal)
   } catch (error) {
     if (initialCookies === 'native' && fallbackCookies && isAttachWindowUnsupportedError(error)) {
       activeCookies = fallbackCookies
       try {
-        frame = await client.attachFrame(buildAttachOptions(adapter, fallbackCookies))
+        attached = await unlessAborted(client.attachFrame(buildAttachOptions(adapter, fallbackCookies)), options.signal)
       } catch (fallbackError) {
         return classifyAttachError(fallbackError)
       }
@@ -143,6 +167,8 @@ const runAttachedWindow = async <TSession>(
     }
   }
 
+  if (!attached) return { status: 'closed' }
+  const frame = attached
   const backend: AuthBackend | undefined = frame.backend()
   const outcomeTag = backend === undefined ? {} : { backend }
 
@@ -251,43 +277,45 @@ const runAttachedWindow = async <TSession>(
     }
 
     const onDocument = adapter.onDocument
-    frame.on(
-      'document',
-      (event) => {
-        if (controller.signal.aborted) return
-        origin = event.origin
-        if (!onDocument) return
-        activeDocController?.abort()
-        const docController = new AbortController()
-        activeDocController = docController
-        const onParentAbort = () => docController.abort()
-        controller.signal.addEventListener('abort', onParentAbort, { once: true })
-        const docCtx = createContext(docController.signal)
-        void Promise.resolve()
-          .then(() => {
-            if (docController.signal.aborted) return
-            return onDocument(docCtx, event.origin)
-          })
-          .catch(() => {})
-          .finally(() => controller.signal.removeEventListener('abort', onParentAbort))
-      },
-      { signal: controller.signal },
-    )
+    const documentArrived = (at: string) => {
+      if (controller.signal.aborted) return
+      origin = at
+      if (!onDocument) return
+      activeDocController?.abort()
+      const docController = new AbortController()
+      activeDocController = docController
+      const onParentAbort = () => docController.abort()
+      controller.signal.addEventListener('abort', onParentAbort, { once: true })
+      const docCtx = createContext(docController.signal)
+      void Promise.resolve()
+        .then(() => {
+          if (docController.signal.aborted) return
+          return onDocument(docCtx, at)
+        })
+        .catch(() => {})
+        .finally(() => controller.signal.removeEventListener('abort', onParentAbort))
+    }
+    frame.on('document', (event) => documentArrived(event.origin), { signal: controller.signal })
 
-    const gotoTimeoutMs = adapter.gotoTimeoutMs ?? DEFAULT_GOTO_TIMEOUT_MS
-    try {
-      const nav = await Promise.race([
-        frame.goto(adapter.entryUrl, { waitUntil: 'commit', timeout: gotoTimeoutMs }).then(() => 'navigated' as const),
-        ended,
-      ])
-      if (nav === 'closed' || controller.signal.aborted) {
-        return { status: 'closed', ...outcomeTag }
+    if (selectionFor(adapter, activeCookies)) {
+      // Its first page arrived before anyone could listen, and may have sent the window on to another site since.
+      documentArrived('')
+    } else {
+      const gotoTimeoutMs = adapter.gotoTimeoutMs ?? DEFAULT_GOTO_TIMEOUT_MS
+      try {
+        const nav = await Promise.race([
+          frame.goto(adapter.entryUrl, { waitUntil: 'commit', timeout: gotoTimeoutMs }).then(() => 'navigated' as const),
+          ended,
+        ])
+        if (nav === 'closed' || controller.signal.aborted) {
+          return { status: 'closed', ...outcomeTag }
+        }
+      } catch (error) {
+        if (await closedNow() || controller.signal.aborted) {
+          return { status: 'closed', ...outcomeTag }
+        }
+        return await failed(error)
       }
-    } catch (error) {
-      if (await closedNow() || controller.signal.aborted) {
-        return { status: 'closed', ...outcomeTag }
-      }
-      return await failed(error)
     }
 
     const readTimeoutMs = adapter.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS
@@ -350,8 +378,9 @@ const runAttachedWindow = async <TSession>(
 
 /**
  * Opens an authentication window on `@fkn/lib` synchronously inside the caller's activation turn,
- * navigates to `adapter.entryUrl` at `'commit'`, drives optional document/tick assists, and closes
- * the window once `adapter.isSignedIn` returns `true` so cloud jar cookies commit before resolving.
+ * navigates to `adapter.entryUrl` at `'commit'` (or opens on it, with `adapter.sync`), drives optional
+ * document/tick assists, and closes the window once `adapter.isSignedIn` returns `true` so cloud jar
+ * cookies commit before resolving.
  */
 export const openAuthWindow = <TSession = void>(
   adapter: AuthAdapter<TSession>,

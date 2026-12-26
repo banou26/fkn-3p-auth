@@ -136,6 +136,12 @@ describe('Google auth adapter', () => {
     expect(win.styles).toEqual([])
   })
 
+  it('takes what the account may keep of the sign-in along', () => {
+    const sync = { cookies: ['session'] }
+    expect(createGoogleAuthAdapter({ cookies: 'synced', sync }).sync).toBe(sync)
+    expect(youtubeAuthAdapter()).not.toHaveProperty('sync')
+  })
+
   it('keeps default passkey selectors empty until live capture and validates interactionReason length', () => {
     expect(GOOGLE_PASSKEY_SELECTORS).toEqual({
       passkeyPrompt: '',

@@ -23,6 +23,8 @@ const clientWith = (attachFrame: unknown): FknClient =>
 // @fkn/lib's locator and consent errors are plain Errors told apart by name, which is all its guards read
 const libError = (name: string, message = name) => Object.assign(new Error(message), { name })
 
+const hung = <T>(run: Promise<T>) => Promise.race([run, new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 500))])
+
 type FakeWindowControl = {
   frame: WindowFrame
   close: ReturnType<typeof vi.fn>
@@ -169,7 +171,7 @@ describe('openAuthWindow', () => {
     expect(attachFrame).toHaveBeenCalledTimes(1)
   })
 
-  it('maps attach errors, and reports terminal locator errors as failed rather than closed', async () => {
+  it('maps attach errors, and tells a window that was gone before FKN had it from one that was refused', async () => {
     const mkClient = (err: Error) => clientWith(vi.fn(async () => { throw err }))
 
     expect(await openAuthWindow(baseAdapter(), { client: mkClient(new FrameWindowBlockedError()) })).toEqual({ status: 'blocked' })
@@ -204,13 +206,32 @@ describe('openAuthWindow', () => {
       error: outdated,
     })
 
-    for (const name of [LOCATOR_DENIED, LOCATOR_UNSUPPORTED, LOCATOR_INVALID, PERMISSION_DENIED]) {
-      const error = libError(name)
+    const gone = libError(LOCATOR_UNSUPPORTED, 'cloud.attachFrame: the window closed before it connected')
+    expect(await openAuthWindow(baseAdapter(), { client: mkClient(gone) })).toEqual({ status: 'closed', error: gone })
+
+    const otherOperation = Object.assign(libError(LOCATOR_UNSUPPORTED), { operation: 'storageState' })
+    for (const error of [libError(LOCATOR_DENIED), otherOperation, libError(LOCATOR_INVALID), libError(PERMISSION_DENIED)]) {
       expect(await openAuthWindow(baseAdapter(), { client: mkClient(error) })).toEqual({ status: 'failed', error })
     }
 
     const unexpected = new Error('unexpected failure')
     expect(await openAuthWindow(baseAdapter(), { client: mkClient(unexpected) })).toEqual({ status: 'failed', error: unexpected })
+  })
+
+  it('answers an abort while FKN still opens the window at once, and closes the window once it is there', async () => {
+    let handOver!: (frame: WindowFrame) => void
+    const attachFrame = vi.fn(() => new Promise<WindowFrame>((resolve) => { handOver = resolve }))
+    const onOpen = vi.fn()
+    const controller = new AbortController()
+    const run = openAuthWindow(baseAdapter(), { client: clientWith(attachFrame), signal: controller.signal, onOpen })
+    controller.abort()
+    expect(await hung(run)).toEqual({ status: 'closed' })
+
+    const win = fakeWindow()
+    handOver(win.frame)
+    await vi.waitFor(() => expect(win.close).toHaveBeenCalledTimes(1))
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(win.goto).not.toHaveBeenCalled()
   })
 
   it('reports a goto a gate refused as failed while the window is still open', async () => {
@@ -294,8 +315,6 @@ describe('openAuthWindow', () => {
   })
 
   it('fails fast on LocatorUnsupportedError while the window is open, and reports closed once it closed', async () => {
-    const hung = <T>(run: Promise<T>) => Promise.race([run, new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 500))])
-
     const unsupported = libError(LOCATOR_UNSUPPORTED, 'frame.addScriptTag: this render proxy predates addScriptTag; reload the app')
     const open = fakeWindow()
     expect(await hung(openAuthWindow(
@@ -602,5 +621,76 @@ describe('openAuthWindow', () => {
       }),
     ).toEqual({ status: 'failed', backend: 'cloud', error: onOpenError })
     expect(onOpenWin.close).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('openAuthWindow with a list of what the account may keep', () => {
+  const sync = { cookies: ['session'] }
+  const synced = (overrides: Partial<AuthAdapter> = {}) => baseAdapter({ cookies: 'synced', sync, ...overrides })
+  const onItsPage = { window: { url: 'https://example.test/login' }, domains: ['example.test'], cookies: 'synced', sync }
+
+  it('opens on the page the list is for, in the click, and sends the window nowhere itself', async () => {
+    const win = fakeWindow()
+    const attachFrame = vi.fn(async (_options: unknown) => win.frame)
+    const run = openAuthWindow(synced({ window: { width: 480 }, isSignedIn: async () => true }), { client: clientWith(attachFrame) })
+
+    expect(attachFrame.mock.calls).toStrictEqual([[{ ...onItsPage, window: { url: 'https://example.test/login', width: 480 } }]])
+    expect(await run).toEqual({ status: 'authed', backend: 'cloud' })
+    expect(win.goto).not.toHaveBeenCalled()
+    expect(attachFrame).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens blank and navigates as before without one', async () => {
+    const win = fakeWindow()
+    const attachFrame = vi.fn(async (_options: unknown) => win.frame)
+    await openAuthWindow(baseAdapter({ cookies: 'synced', isSignedIn: async () => true }), { client: clientWith(attachFrame) })
+
+    expect(attachFrame.mock.calls).toStrictEqual([[{ window: {}, domains: ['example.test'], cookies: 'synced' }]])
+    expect(win.goto).toHaveBeenCalledTimes(1)
+  })
+
+  it('hands onDocument the page it opened on once, after onOpen, and then each later one with its origin', async () => {
+    const win = fakeWindow()
+    const seen: string[] = []
+    let polls = 0
+    await openAuthWindow(synced({
+      onDocument: async (ctx, origin) => { seen.push(`document:${origin}`, `step:${ctx.origin}`) },
+      isSignedIn: async () => {
+        polls += 1
+        if (polls === 1) win.emitDocument('https://id.example.test')
+        return polls >= 3
+      },
+    }), { client: clientWith(vi.fn(async () => win.frame)), onOpen: () => { seen.push('open') } })
+
+    expect(seen).toEqual(['open', 'document:', 'step:', 'document:https://id.example.test', 'step:https://id.example.test'])
+  })
+
+  it('says that FKN is outdated where its page cannot keep the list, and never opens a window without it', async () => {
+    const error = Object.assign(libError(LOCATOR_UNSUPPORTED, 'cloud.attachFrame: this FKN page predates sync'), { operation: 'sync' })
+    const attachFrame = vi.fn(async () => { throw error })
+
+    expect(await openAuthWindow(synced({ fallbackCookies: 'persistent' }), { client: clientWith(attachFrame) }))
+      .toEqual({ status: 'unsupported', reason: 'fkn-outdated', error })
+    expect(attachFrame).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the list out of a native window, and gives it to the cloud window that takes its place', async () => {
+    const native = { window: {}, domains: ['example.test'], cookies: 'native' }
+    const adapter = synced({ cookies: 'native', fallbackCookies: 'synced', isSignedIn: async () => true })
+
+    const extension = fakeWindow({ backend: 'extension' })
+    const attachNative = vi.fn(async (_options: unknown) => extension.frame)
+    expect(await openAuthWindow(adapter, { client: clientWith(attachNative) })).toEqual({ status: 'authed', backend: 'extension' })
+    expect(attachNative.mock.calls).toStrictEqual([[native]])
+    expect(extension.goto).toHaveBeenCalledTimes(1)
+
+    const cloud = fakeWindow()
+    const attachFrame = vi.fn(async (options: { cookies?: AttachCookies }) => {
+      if (options.cookies === 'native') throw new ExtensionOperationUnsupportedError('attachWindow', 4)
+      return cloud.frame
+    })
+    expect(await openAuthWindow(adapter, { client: clientWith(attachFrame) })).toEqual({ status: 'authed', backend: 'cloud' })
+    expect(attachFrame.mock.calls).toStrictEqual([[native], [onItsPage]])
+    expect(cloud.goto).not.toHaveBeenCalled()
   })
 })

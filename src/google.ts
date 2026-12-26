@@ -1,7 +1,7 @@
 import type { AttachCookies, CategoryRequest, Frame, WindowFrame } from '@fkn/lib'
 
 import { assertPermissionReasons } from './errors.js'
-import type { AuthAdapter, AuthStepContext, CloudCookies } from './types.js'
+import type { AuthAdapter, AuthStepContext, CloudCookies, SyncSelection } from './types.js'
 
 /** Default hosts covered by Google / YouTube authentication flows. */
 export const DEFAULT_GOOGLE_DOMAINS: readonly string[] = ['www.youtube.com', 'accounts.google.com']
@@ -83,6 +83,7 @@ export type GoogleAuthAdapterOptions<TSession = void> = {
   domains?: string[]
   cookies?: AttachCookies | (() => AttachCookies)
   fallbackCookies?: CloudCookies
+  sync?: SyncSelection
   window?: { width?: number, height?: number }
   loginLinkSelector?: string
   signedInSelector?: string
@@ -187,6 +188,7 @@ export const createGoogleAuthAdapter = <TSession = void>(
     domains: [...(options.domains ?? DEFAULT_GOOGLE_DOMAINS)],
     cookies: options.cookies ?? 'persistent',
     ...(options.fallbackCookies === undefined ? {} : { fallbackCookies: options.fallbackCookies }),
+    ...(options.sync === undefined ? {} : { sync: options.sync }),
     ...(options.window === undefined ? {} : { window: options.window }),
     permissions: options.permissions ?? [{ category: 'interaction', reason: interactionReason }],
     ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),

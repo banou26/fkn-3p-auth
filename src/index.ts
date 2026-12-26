@@ -12,6 +12,7 @@ export {
   isExtensionUnsupportedError,
   isFrameWindowBlockedError,
   isFrameWindowRefusedError,
+  isSyncUnsupportedError,
   MAX_PERMISSION_REASON_LENGTH,
 } from './errors.js'
 export {
@@ -32,4 +33,5 @@ export type {
   FknClient,
   HiddenFrameHandle,
   MountHiddenFrame,
+  SyncSelection,
 } from './types.js'

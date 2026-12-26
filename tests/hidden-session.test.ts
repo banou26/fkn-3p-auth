@@ -1,8 +1,9 @@
 import type { Frame } from '@fkn/lib'
 
+import { LOCATOR_UNSUPPORTED } from '@fkn/lib'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { verifyHiddenSession, type FknClient } from '../src'
+import { isSyncUnsupportedError, verifyHiddenSession, type FknClient } from '../src'
 
 describe('verifyHiddenSession', () => {
   it('runs probe on a blank cloud frame, settles before removing the iframe, and returns probe result', async () => {
@@ -49,6 +50,31 @@ describe('verifyHiddenSession', () => {
     })
 
     expect(attachFrame).toHaveBeenCalledWith(expect.objectContaining({ cookies: 'synced' }))
+  })
+
+  it('names what the account may keep, and passes a refusal of it on without a check that would keep more', async () => {
+    const iframe = {} as HTMLIFrameElement
+    const remove = vi.fn()
+    const refusal = Object.assign(new Error('this FKN page predates sync'), { name: LOCATOR_UNSUPPORTED, operation: 'sync' })
+    const attachFrame = vi.fn(async (_options: unknown) => { throw refusal })
+    const probe = vi.fn(async () => true)
+
+    const error = await verifyHiddenSession({
+      client: { attachFrame } as unknown as FknClient,
+      url: 'https://www.crunchyroll.com/',
+      cookies: 'synced',
+      sync: { cookies: ['session'] },
+      mountHiddenFrame: () => ({ iframe, remove }),
+      probe,
+    }).catch((reason: unknown) => reason)
+
+    expect(error).toBe(refusal)
+    expect(isSyncUnsupportedError(error)).toBe(true)
+    expect(attachFrame.mock.calls).toStrictEqual([
+      [{ iframe, blank: { url: 'https://www.crunchyroll.com/' }, cookies: 'synced', sync: { cookies: ['session'] } }],
+    ])
+    expect(probe).not.toHaveBeenCalled()
+    expect(remove).toHaveBeenCalledTimes(1)
   })
 
   it('waits postProbeSettleMs before removing the hidden iframe when custom settle is omitted', async () => {

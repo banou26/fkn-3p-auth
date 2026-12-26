@@ -3,13 +3,15 @@ import type { CategoryRequest, Frame } from '@fkn/lib'
 import { assertPermissionReasons, timeoutError } from './errors.js'
 import { createHiddenFrame } from './hidden-frame.js'
 import { clampDelay } from './timers.js'
-import { resolveClient, type ClientSource, type CloudCookies, type MountHiddenFrame } from './types.js'
+import { resolveClient, type ClientSource, type CloudCookies, type MountHiddenFrame, type SyncSelection } from './types.js'
 
 /** Configuration for probing session state inside an off-screen cloud `blank` frame. */
 export type VerifyHiddenSessionOptions<T> = {
   client: ClientSource
   url: string
   cookies?: CloudCookies
+  /** With `cookies: 'synced'`, all that the person's account may keep of the site of `url`: the same as on the sign-in window. */
+  sync?: SyncSelection
   permissions?: CategoryRequest[]
   probe: (frame: Frame) => Promise<T>
   postProbeSettleMs?: number
@@ -48,6 +50,7 @@ export const verifyHiddenSession = async <T>({
   client: clientSource,
   url,
   cookies = 'persistent',
+  sync,
   permissions,
   probe,
   postProbeSettleMs,
@@ -87,6 +90,7 @@ export const verifyHiddenSession = async <T>({
       iframe,
       blank: { url },
       cookies,
+      ...(sync === undefined ? {} : { sync }),
       ...(resolvedPermissions ? { permissions: resolvedPermissions } : {}),
     }))
     const result = await step(probe(frame))

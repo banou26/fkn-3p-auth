@@ -43,6 +43,20 @@ export const isExtensionUnsupportedError = (error: unknown): boolean => {
 export const isAttachWindowUnsupportedError = (error: unknown): boolean =>
   errorName(error) === 'ExtensionOperationUnsupportedError' && errorField(error, 'operation') === 'attachWindow'
 
+/**
+ * Whether FKN's page in this tab cannot keep what `sync` names: it would save more than that, or less, so the attachment is refused.
+ * Reloading the app loads the current page. None keeps the storage keys of a list yet (`@fkn/lib` 0.9.115).
+ */
+export const isSyncUnsupportedError = (error: unknown): boolean =>
+  errorName(error) === 'LocatorUnsupportedError' && errorField(error, 'operation') === 'sync'
+
+/**
+ * Whether the window went away before FKN handed it over. A refusal has the same name, and says which `operation` it refused
+ * (seen with `@fkn/lib` 0.9.115 in Chromium, Firefox and WebKit, 2026-12-26).
+ */
+export const isWindowGoneError = (error: unknown): boolean =>
+  errorName(error) === 'LocatorUnsupportedError' && errorField(error, 'operation') === undefined
+
 /** A deadline error named `'TimeoutError'`, like `@fkn/lib`'s own, so a check by name matches both. */
 export const timeoutError = (message: string): Error => Object.assign(new Error(message), { name: 'TimeoutError' })
 

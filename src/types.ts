@@ -1,5 +1,6 @@
 import type {
   AttachCookies,
+  AttachWindowOptions,
   CategoryRequest,
   Frame,
   FrameWindowRefusal,
@@ -11,6 +12,9 @@ export type AuthBackend = 'cloud' | 'extension'
 
 /** The cookie jars on the cloud, as the app's own version of `@fkn/lib` names them: `'synced'` came with 0.9.110. */
 export type CloudCookies = Exclude<AttachCookies, 'native'>
+
+/** What of a site the person's FKN account may keep, by exact name: the `AttachSync` of the app's own `@fkn/lib`, from 0.9.115. */
+export type SyncSelection = AttachWindowOptions extends { sync?: infer Selection } ? NonNullable<Selection> : never
 
 /** The `@fkn/lib` members auth helpers call, passed in so the package never imports `@fkn/lib` at runtime. */
 export type FknClient = Pick<typeof import('@fkn/lib'), 'attachFrame' | 'isLocatorInvalid' | 'isLocatorUnsupported' | 'isPermissionDenied'>
@@ -30,13 +34,15 @@ export type MountHiddenFrame = (title?: string) => HiddenFrameHandle
 /** Result of an interactive authentication popup flow driven by `openAuthWindow`. */
 export type AuthOutcome<TSession = void> =
   | { status: 'authed', backend?: AuthBackend, session?: TSession }
-  | { status: 'closed', backend?: AuthBackend }
+  /** `error` for a window that was gone before FKN connected to it: closed early, or cut off by the app's own Cross-Origin-Opener-Policy. */
+  | { status: 'closed', backend?: AuthBackend, error?: unknown }
   | { status: 'blocked' }
   | { status: 'not-ready' }
   | { status: 'failed', backend?: AuthBackend, error: unknown }
   | {
       status: 'unsupported'
-      reason: 'extension-unsupported' | 'refused'
+      /** `'fkn-outdated'`: FKN's page in this tab cannot keep what `sync` names, so nothing was saved. Reloading the app loads the current one. */
+      reason: 'extension-unsupported' | 'refused' | 'fkn-outdated'
       refusalReason?: FrameWindowRefusal
       error: unknown
     }
@@ -60,6 +66,13 @@ export type AuthAdapter<TSession = void> = {
   domains: string[]
   cookies?: AttachCookies | (() => AttachCookies)
   fallbackCookies?: CloudCookies
+  /**
+   * With `cookies: 'synced'`, all that the person's account may keep of the site of `entryUrl`, where it keeps every cookie of it without.
+   * Pass the same on the app's frames of that site. FKN needs the page as the window opens, so it opens on `entryUrl` instead of blank:
+   * `onOpen` and the first `onDocument`, with origin `''`, come once that page has loaded, within FKN's own 30 seconds in place of
+   * `gotoTimeoutMs`. A `'native'` window saves nothing in the account and goes without.
+   */
+  sync?: SyncSelection
   window?: { width?: number, height?: number }
   permissions?: CategoryRequest[] | ((ctx: { cookies: AttachCookies }) => CategoryRequest[])
   pollMs?: number

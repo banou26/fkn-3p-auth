@@ -34,7 +34,7 @@ const outcome = await openAuthWindow(
 )
 ```
 
-The outcome is `authed` (with `session` when `extractSession` returns one), `closed` when the window ended, `blocked`, `unsupported`, `not-ready`, or `failed` with the `error` that stopped the flow: an attach or `goto` failure, a throwing `onOpen`, a step error that cannot recover (a refused consent, an invalid locator, or an operation the open window cannot run), or an `extractSession` that still fails after three tries. A step error that can recover, such as a read while the window is on a host outside `domains`, keeps the flow polling. A window that closes is `closed` whatever error its last call raised, and a `close()` that fails after sign-in still resolves `authed`.
+The outcome is `authed` (with `session` when `extractSession` returns one), `closed` when the window ended (with FKN's `error` when that was before FKN had it: the person closed it early, or the app's own Cross-Origin-Opener-Policy cut it off), `blocked`, `unsupported`, `not-ready`, or `failed` with the `error` that stopped the flow: an attach or `goto` failure, a throwing `onOpen`, a step error that cannot recover (a refused consent, an invalid locator, or an operation the open window cannot run), or an `extractSession` that still fails after three tries. A step error that can recover, such as a read while the window is on a host outside `domains`, keeps the flow polling. A window that closes is `closed` whatever error its last call raised, and a `close()` that fails after sign-in still resolves `authed`.
 
 For deferred `@fkn/lib` loaders, pass a getter and `onNotReady`:
 
@@ -50,9 +50,32 @@ const outcome = await openAuthWindow(youtubeAuthAdapter(), {
 })
 ```
 
+#### `sync`: what the account may keep
+
+With `cookies: 'synced'` a sign-in can follow the person's FKN account to their other devices, and FKN then keeps every cookie of the site. From `@fkn/lib` 0.9.115 an adapter's `sync` [names the ones that the sign-in needs](https://docs.fkn.dev/guides/frames/#saving-only-the-cookies-your-app-needs), and no other cookie of the site of `entryUrl` leaves the device:
+
+```ts
+import type { AuthAdapter } from '@banou/fkn-3p-auth'
+
+const adapter: AuthAdapter = {
+  id: 'example',
+  entryUrl: 'https://example.org/login',
+  domains: ['example.org'],
+  cookies: 'synced',
+  sync: { cookies: ['example_session'] },
+  isSignedIn: (frame) => frame.locator('#account-menu').exists(),
+}
+```
+
+- Pass the same list on the app's own frames of that site and to `verifyHiddenSession`. The window itself saves nothing: call `flushCookies({ signedIn: true })` on one of those once it is signed in.
+- FKN needs to know the page as the window opens, so it opens on `entryUrl` instead of blank. `onOpen` and the first `onDocument`, with `''` as its origin, come once that page has loaded. FKN gives it 30 seconds, whatever `gotoTimeoutMs` says, and then closes the window: `failed`.
+- An FKN page that cannot keep the list is refused and saves nothing: `unsupported` with the reason `'fkn-outdated'`. Reloading the app loads the current one. It is never tried again without the list. No FKN page keeps `localStorage` or `sessionStorage` keys yet, so a list with those ends the same way.
+- A `'native'` window saves nothing in the account and goes without the list. Its `fallbackCookies: 'synced'` window takes it.
+- Without `sync` nothing changes.
+
 ### `clearThirdPartyCookies(options)`
 
-Signs out of a site by clearing its cookies (`domains`) in one of FKN's cloud jars (`cookies`, `'persistent'` by default), through an off-screen hidden iframe that is removed in `finally`. With `cookies: 'synced'` that is the app's own jar on this device: a sign-in saved in the person's FKN account stays there for their other devices. A session the viewer's own browser keeps, which the extension uses, stays: the result is then `{ cleared: false, reason: 'extension-unsupported' }`.
+Signs out of a site by clearing its cookies (`domains`) in one of FKN's cloud jars (`cookies`, `'persistent'` by default), through an off-screen hidden iframe that is removed in `finally`. With `cookies: 'synced'` that is the app's own jar on this device, the whole site in it whatever a `sync` named: a sign-in saved in the person's FKN account stays there for their other devices. A session the viewer's own browser keeps, which the extension uses, stays: the result is then `{ cleared: false, reason: 'extension-unsupported' }`.
 
 ```ts
 import { clearThirdPartyCookies } from '@banou/fkn-3p-auth'
@@ -66,9 +89,9 @@ await clearThirdPartyCookies({
 
 ### `verifyHiddenSession(options)`
 
-Mounts a hidden `blank` cloud frame at `url` on the `cookies` jar (`'persistent'` by default), executes `probe(frame)`, optionally awaits `settle` or `postProbeSettleMs` before removing the iframe so jar cookie writes commit, and returns the probe result without holding persistent state.
+Mounts a hidden `blank` cloud frame at `url` on the `cookies` jar (`'persistent'` by default, and on `'synced'` with the same `sync` as the sign-in window), executes `probe(frame)`, optionally awaits `settle` or `postProbeSettleMs` before removing the iframe so jar cookie writes commit, and returns the probe result without holding persistent state.
 
-The whole check runs under `timeoutMs` (30,000 ms by default) and an optional `signal`. Past the deadline it rejects with an error named `TimeoutError`, on abort with the signal's reason; either way it stops after the step that was running and removes the iframe.
+The whole check runs under `timeoutMs` (30,000 ms by default) and an optional `signal`. Past the deadline it rejects with an error named `TimeoutError`, on abort with the signal's reason; either way it stops after the step that was running and removes the iframe. An FKN page that cannot keep what `sync` names rejects it too (`isSyncUnsupportedError`).
 
 ### `createSessionSync(options)`
 
