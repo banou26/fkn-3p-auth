@@ -69,8 +69,8 @@ export type AuthAdapter<TSession = void> = {
   /**
    * With `cookies: 'synced'`, all that the person's account may keep of the site of `entryUrl`, where it keeps every cookie of it without.
    * Pass the same on the app's frames of that site. FKN needs the page as the window opens, so it opens on `entryUrl` instead of blank:
-   * `onOpen` and the first `onDocument`, with origin `''`, come once that page has loaded, within FKN's own 30 seconds in place of
-   * `gotoTimeoutMs`. A `'native'` window saves nothing in the account and goes without.
+   * `onOpen` and the first `onDocument`, with origin `''`, come once that page is open (it may still be loading), within FKN's own
+   * 30 seconds in place of `gotoTimeoutMs`. A `'native'` window saves nothing in the account and goes without.
    */
   sync?: SyncSelection
   window?: { width?: number, height?: number }

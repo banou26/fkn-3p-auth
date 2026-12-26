@@ -68,7 +68,7 @@ const adapter: AuthAdapter = {
 ```
 
 - Pass the same list on the app's own frames of that site and to `verifyHiddenSession`. The window itself saves nothing: call `flushCookies({ signedIn: true })` on one of those once it is signed in.
-- FKN needs to know the page as the window opens, so it opens on `entryUrl` instead of blank. `onOpen` and the first `onDocument`, with `''` as its origin, come once that page has loaded. FKN gives it 30 seconds, whatever `gotoTimeoutMs` says, and then closes the window: `failed`.
+- FKN needs to know the page as the window opens, so it opens on `entryUrl` instead of blank. `onOpen` and the first `onDocument`, with `''` as its origin, come once that page is open, and it may still be loading then. FKN gives it 30 seconds, whatever `gotoTimeoutMs` says, and then closes the window: `failed`.
 - An FKN page that cannot keep the list is refused and saves nothing: `unsupported` with the reason `'fkn-outdated'`. Reloading the app loads the current one. It is never tried again without the list. No FKN page keeps `localStorage` or `sessionStorage` keys yet, so a list with those ends the same way.
 - A `'native'` window saves nothing in the account and goes without the list. Its `fallbackCookies: 'synced'` window takes it.
 - Without `sync` nothing changes.
