@@ -9,8 +9,8 @@ import type {
 /** The backend serving an FKN frame attachment. */
 export type AuthBackend = 'cloud' | 'extension'
 
-/** Cloud-backed cookie jar modes supported by `attachFrame`. */
-export type CloudCookies = 'persistent' | 'ephemeral'
+/** The cookie jars on the cloud, as the app's own version of `@fkn/lib` names them: `'synced'` came with 0.9.110. */
+export type CloudCookies = Exclude<AttachCookies, 'native'>
 
 /** The `@fkn/lib` members auth helpers call, passed in so the package never imports `@fkn/lib` at runtime. */
 export type FknClient = Pick<typeof import('@fkn/lib'), 'attachFrame' | 'isLocatorInvalid' | 'isLocatorUnsupported' | 'isPermissionDenied'>

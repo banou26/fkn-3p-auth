@@ -48,6 +48,14 @@ describe('clearThirdPartyCookies', () => {
     expect(remove).toHaveBeenCalledTimes(1)
   })
 
+  it('clears the jar that it is given', async () => {
+    const { mountHiddenFrame, attachFrame, client } = fakes()
+
+    await clearThirdPartyCookies({ client, domains: ['www.youtube.com'], cookies: 'synced', mountHiddenFrame })
+
+    expect(attachFrame).toHaveBeenCalledWith(expect.objectContaining({ cookies: 'synced' }))
+  })
+
   it('returns structured failure outcomes and still cleans up the iframe when throwOnError is false', async () => {
     expect(await clearThirdPartyCookies({ client: () => undefined, domains: ['anilist.co'] })).toEqual({
       cleared: false,

@@ -52,7 +52,7 @@ const outcome = await openAuthWindow(youtubeAuthAdapter(), {
 
 ### `clearThirdPartyCookies(options)`
 
-Signs out of a site by clearing its cookies (`domains`) in FKN's cloud jar, through an off-screen hidden iframe that is removed in `finally`. A session the viewer's own browser keeps, which the extension uses, stays: the result is then `{ cleared: false, reason: 'extension-unsupported' }`.
+Signs out of a site by clearing its cookies (`domains`) in one of FKN's cloud jars (`cookies`, `'persistent'` by default), through an off-screen hidden iframe that is removed in `finally`. With `cookies: 'synced'` that is the app's own jar on this device: a sign-in saved in the person's FKN account stays there for their other devices. A session the viewer's own browser keeps, which the extension uses, stays: the result is then `{ cleared: false, reason: 'extension-unsupported' }`.
 
 ```ts
 import { clearThirdPartyCookies } from '@banou/fkn-3p-auth'
@@ -66,7 +66,7 @@ await clearThirdPartyCookies({
 
 ### `verifyHiddenSession(options)`
 
-Mounts a hidden `blank` cloud frame at `url`, executes `probe(frame)`, optionally awaits `settle` or `postProbeSettleMs` before removing the iframe so jar cookie writes commit, and returns the probe result without holding persistent state.
+Mounts a hidden `blank` cloud frame at `url` on the `cookies` jar (`'persistent'` by default), executes `probe(frame)`, optionally awaits `settle` or `postProbeSettleMs` before removing the iframe so jar cookie writes commit, and returns the probe result without holding persistent state.
 
 The whole check runs under `timeoutMs` (30,000 ms by default) and an optional `signal`. Past the deadline it rejects with an error named `TimeoutError`, on abort with the signal's reason; either way it stops after the step that was running and removes the iframe.
 

@@ -37,6 +37,20 @@ describe('verifyHiddenSession', () => {
     expect(events).toEqual(['probe', 'settled', 'remove'])
   })
 
+  it('checks the jar that it is given', async () => {
+    const attachFrame = vi.fn(async () => ({}) as Frame)
+
+    await verifyHiddenSession({
+      client: { attachFrame } as unknown as FknClient,
+      url: 'https://www.crunchyroll.com/',
+      cookies: 'synced',
+      mountHiddenFrame: () => ({ iframe: {} as HTMLIFrameElement, remove: () => {} }),
+      probe: async () => true,
+    })
+
+    expect(attachFrame).toHaveBeenCalledWith(expect.objectContaining({ cookies: 'synced' }))
+  })
+
   it('waits postProbeSettleMs before removing the hidden iframe when custom settle is omitted', async () => {
     vi.useFakeTimers()
     try {
