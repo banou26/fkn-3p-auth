@@ -13,7 +13,7 @@ export const DEFAULT_GOOGLE_INTERACTION_REASON = 'Help navigate Google sign-in s
 // for that. So the defaults here name parts of a page, as seen signed out on 2026-12-24. This one is "Sign in" at YouTube's top.
 const YOUTUBE_LOGIN_LINK = 'ytd-masthead ytd-button-renderer a'
 
-/** Controls when passkey fallback assists run during Google sign-in. */
+/** Passkey assistance requires a confirmed cloud document. The legacy 'always' mode has the same scope as 'cloud-only'. */
 export type GooglePasskeyAssistMode = 'cloud-only' | 'always' | 'off'
 
 /** Controls when rejected-browser ("may not be secure") assists run during Google sign-in. */
@@ -113,10 +113,8 @@ const GOOGLE_ACCOUNTS_ORIGIN = 'https://accounts.google.com'
 // An empty origin is unknown (the extension does not report it), so the step runs as it would unscoped.
 const isOn = (origin: string, expected: string): boolean => origin === '' || origin === expected
 
-const isAssistEnabled = (
-  mode: GooglePasskeyAssistMode | GoogleRejectedBrowserAssistMode,
-  ctx: AuthStepContext,
-): boolean => mode === 'always' || (mode === 'cloud-only' && ctx.backend !== 'extension')
+const canAssistRejectedBrowser = (mode: GoogleRejectedBrowserAssistMode, ctx: AuthStepContext): boolean =>
+  mode === 'always' || (mode === 'cloud-only' && ctx.backend !== 'extension')
 
 const normalizeRetryCap = (value: number | undefined, fallback: number): number => {
   if (value === undefined) return fallback
@@ -136,10 +134,9 @@ const isThere = async (frame: WindowFrame, selector: string): Promise<boolean> =
  * - On `accounts.google.com` only, hides Google's rejected-browser screen via severity-0
  *   `addStyleTag`, clicks `"Try again"` with cooldown and retry cap, and reveals the screen after
  *   cooldown if still rejected past the retry budget.
- * - On `accounts.google.com` only, optionally hides passkey rows on `/challenge/selection` via
- *   severity-0 `addStyleTag` and clicks `"Try another way"` on passkey screens with selection guard,
- *   cooldown, and per-window cap when selectors are configured and `assistPasskey` applies.
- * - Where the backend does not report the window's origin (the extension), origin-scoped steps run unscoped.
+ * - Passkey assistance is inactive by default. Even with custom settings, it leaves native windows
+ *   and documents without a confirmed Google origin or cloud backend alone.
+ * - The sign-in link and rejected-browser checks still support windows that report no origin.
  */
 export const createGoogleAuthAdapter = <TSession = void>(
   options: GoogleAuthAdapterOptions<TSession> = {},
@@ -150,7 +147,7 @@ export const createGoogleAuthAdapter = <TSession = void>(
   const loginLinkSelector = options.loginLinkSelector ?? YOUTUBE_LOGIN_LINK
   const signedInSelector = options.signedInSelector ?? '#avatar-btn'
   const assistPasskey = options.assistPasskey ?? 'cloud-only'
-  const hidePasskeyChoices = options.hidePasskeyChoices ?? true
+  const passkeyAssistEnabled = assistPasskey === 'cloud-only' || assistPasskey === 'always'
   const maxTryAnotherWayClicks = options.maxTryAnotherWayClicks ?? DEFAULT_MAX_TRY_ANOTHER_WAY_CLICKS
   const assistRejectedBrowser = options.assistRejectedBrowser ?? 'cloud-only'
   const hideRejectedBrowser = options.hideRejectedBrowser ?? true
@@ -163,6 +160,7 @@ export const createGoogleAuthAdapter = <TSession = void>(
     ...GOOGLE_PASSKEY_SELECTORS,
     ...options.selectors,
   }
+  const passkeyCss = options.hidePasskeyChoices === false ? '' : selectors.passkeyChoiceCss?.trim()
   const rejectedSelectors: GoogleRejectedBrowserSelectors = {
     ...GOOGLE_REJECTED_BROWSER_SELECTORS,
     ...options.rejectedBrowserSelectors,
@@ -175,6 +173,7 @@ export const createGoogleAuthAdapter = <TSession = void>(
     ? options.rejectedBrowserSelectors.revealCss.trim()
     : (hasRejectedPair ? buildRejectedRevealCss(rejectedSelectors.marker, rejectedSelectors.retry) : '')
 
+  const passkeyDocument = new WeakMap<WindowFrame, AbortSignal>()
   const tryAnotherWayClicks = new WeakMap<WindowFrame, number>()
   const rejectedBrowserClicks = new WeakMap<WindowFrame, number>()
   const currentDocGen = new WeakMap<WindowFrame, number>()
@@ -197,15 +196,16 @@ export const createGoogleAuthAdapter = <TSession = void>(
     onDocument: async (ctx, origin) => {
       const gen = (currentDocGen.get(ctx.frame) ?? 0) + 1
       currentDocGen.set(ctx.frame, gen)
+      passkeyDocument.delete(ctx.frame)
       if (!isOn(origin, GOOGLE_ACCOUNTS_ORIGIN) || ctx.signal.aborted) return
 
       const styles: string[] = []
-      const passkeyCss = isAssistEnabled(assistPasskey, ctx) && hidePasskeyChoices
-        ? selectors.passkeyChoiceCss.trim()
-        : ''
-      if (passkeyCss) styles.push(passkeyCss)
+      if (passkeyAssistEnabled && ctx.backend === 'cloud' && origin === GOOGLE_ACCOUNTS_ORIGIN && ctx.origin === origin) {
+        passkeyDocument.set(ctx.frame, ctx.signal)
+        if (passkeyCss) styles.push(passkeyCss)
+      }
 
-      const shouldHideRejected = isAssistEnabled(assistRejectedBrowser, ctx)
+      const shouldHideRejected = canAssistRejectedBrowser(assistRejectedBrowser, ctx)
         && hideRejectedBrowser
         && Boolean(rejectedHideCss)
         && maxRejectedBrowserRetries > 0
@@ -222,6 +222,7 @@ export const createGoogleAuthAdapter = <TSession = void>(
       }
     },
     onTick: async (ctx) => {
+      const documentSignal = passkeyDocument.get(ctx.frame)
       if (loginLinkSelector && isOn(ctx.origin, entryOrigin)) {
         if (await isThere(ctx.frame, loginLinkSelector)) {
           await ctx.once('click-service-login', async () => {
@@ -232,7 +233,7 @@ export const createGoogleAuthAdapter = <TSession = void>(
 
       if (
         isOn(ctx.origin, GOOGLE_ACCOUNTS_ORIGIN) &&
-        isAssistEnabled(assistRejectedBrowser, ctx) &&
+        canAssistRejectedBrowser(assistRejectedBrowser, ctx) &&
         maxRejectedBrowserRetries > 0 &&
         rejectedSelectors.marker &&
         rejectedSelectors.retry
@@ -274,8 +275,8 @@ export const createGoogleAuthAdapter = <TSession = void>(
       }
 
       if (
-        !isOn(ctx.origin, GOOGLE_ACCOUNTS_ORIGIN) ||
-        !isAssistEnabled(assistPasskey, ctx) ||
+        !documentSignal ||
+        ctx.backend !== 'cloud' || ctx.origin !== GOOGLE_ACCOUNTS_ORIGIN ||
         !selectors.passkeyPrompt ||
         !selectors.selectionList ||
         !selectors.tryAnotherWay
@@ -285,11 +286,14 @@ export const createGoogleAuthAdapter = <TSession = void>(
       const clicks = tryAnotherWayClicks.get(ctx.frame) ?? 0
       if (clicks >= maxTryAnotherWayClicks) return
 
-      if (await isThere(ctx.frame, selectors.selectionList)) return
-      if (!(await isThere(ctx.frame, selectors.passkeyPrompt))) return
-      if (!(await isThere(ctx.frame, selectors.tryAnotherWay))) return
+      // A tick belongs to the window. Stop as soon as its document is replaced, even between two reads.
+      const stale = () => ctx.signal.aborted || documentSignal.aborted || passkeyDocument.get(ctx.frame) !== documentSignal
+      if (stale() || await isThere(ctx.frame, selectors.selectionList)) return
+      if (stale() || !(await isThere(ctx.frame, selectors.passkeyPrompt))) return
+      if (stale() || !(await isThere(ctx.frame, selectors.tryAnotherWay))) return
 
       await ctx.cooldown('google-try-another-way', stepCooldownMs, async () => {
+        if (stale()) return
         const current = tryAnotherWayClicks.get(ctx.frame) ?? 0
         if (current >= maxTryAnotherWayClicks) return
         tryAnotherWayClicks.set(ctx.frame, current + 1)

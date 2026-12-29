@@ -3,7 +3,7 @@ import type { WindowFrame } from '@fkn/lib'
 import { isLocatorInvalid, isLocatorUnsupported, isPermissionDenied, LOCATOR_DENIED, LOCATOR_INVALID } from '@fkn/lib'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { openAuthWindow, type FknClient } from '../src'
+import { openAuthWindow, type AuthBackend, type FknClient } from '../src'
 import {
   createGoogleAuthAdapter,
   DEFAULT_GOOGLE_DOMAINS,
@@ -29,7 +29,7 @@ const assertAsksByPart = (selector: string) => {
   throw Object.assign(new Error(`${selector}: reads the page`), { name: LOCATOR_DENIED })
 }
 
-const fakeGoogleWindow = (backend: 'cloud' | 'extension' = 'cloud') => {
+const fakeGoogleWindow = (backend: AuthBackend | undefined) => {
   const page: FakePageState = {
     visible: new Set([SIGN_IN_LINK]),
     avatarCount: 0,
@@ -211,6 +211,7 @@ describe('Google auth adapter', () => {
     win2.page.visible.clear()
     win2.page.visible.add('.passkey-prompt')
     win2.page.visible.add('button.try-another')
+    win2.goto.mockImplementation(async () => { win2.emitDocument('https://accounts.google.com') })
     const run2 = openAuthWindow(adapter, {
       client: clientWith(vi.fn(async () => win2.frame)),
       now: () => 5_000,
@@ -220,53 +221,78 @@ describe('Google auth adapter', () => {
     expect(await run2).toEqual({ status: 'authed', backend: 'cloud' })
   })
 
-  it('skips passkey assists on extension backend when cloud-only, and runs them when assistPasskey is always', async () => {
-    const selectors = {
-      passkeyPrompt: '.passkey-prompt',
-      selectionList: '.challenge-selection',
-      tryAnotherWay: 'button.try-another',
-      passkeyChoiceCss: '.passkey-choice { display: none; }',
-    }
-
-    const extWin = fakeGoogleWindow('extension')
-    extWin.page.visible.clear()
-    extWin.page.visible.add('.passkey-prompt')
-    extWin.page.visible.add('button.try-another')
-
-    const cloudOnlyAdapter = createGoogleAuthAdapter({
+  it.for([
+    ['extension', '', undefined],
+    ['extension', '', 'cloud-only'],
+    ['extension', '', 'always'],
+    ['extension', 'https://accounts.google.com', 'always'],
+    [undefined, 'https://accounts.google.com', undefined],
+    [undefined, 'https://accounts.google.com', 'cloud-only'],
+    [undefined, 'https://accounts.google.com', 'always'],
+    ['cloud', '', 'cloud-only'],
+    ['cloud', '', 'always'],
+    ['cloud', 'https://www.youtube.com', 'always'],
+    ['cloud', 'https://accounts.google.com', 'off'],
+  ] as const)('leaves passkeys alone on backend %s, origin "%s", mode %s', async ([backend, origin, assistPasskey]) => {
+    const win = fakeGoogleWindow(backend)
+    win.goto.mockImplementation(async () => { win.emitDocument(origin) })
+    const locate = vi.spyOn(win.frame, 'locator')
+    win.page.visible.add('.passkey-prompt')
+    win.page.visible.add('button.try-another')
+    let checks = 0
+    const adapter = createGoogleAuthAdapter({
       pollMs: 1,
-      cookies: 'native',
-      assistPasskey: 'cloud-only',
-      selectors,
+      cookies: backend === 'extension' ? 'native' : 'persistent',
+      loginLinkSelector: '',
+      assistRejectedBrowser: 'off',
+      assistPasskey,
+      selectors: {
+        passkeyPrompt: '.passkey-prompt',
+        selectionList: '.challenge-selection',
+        tryAnotherWay: 'button.try-another',
+        passkeyChoiceCss: '.passkey-choice { display: none; }',
+      },
+      isSignedIn: async () => ++checks === 2,
     })
-    const extRun = openAuthWindow(cloudOnlyAdapter, {
-      client: clientWith(vi.fn(async () => extWin.frame)),
-    })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(extWin.addStyleTag).not.toHaveBeenCalled()
-    expect(extWin.clicks).toHaveLength(0)
-    extWin.page.avatarCount = 1
-    expect(await extRun).toEqual({ status: 'authed', backend: 'extension' })
+    const outcome = await openAuthWindow(adapter, { client: clientWith(vi.fn(async () => win.frame)) })
+    expect(outcome.status).toBe('authed')
+    expect(checks).toBe(2)
+    expect.soft(win.addStyleTag).not.toHaveBeenCalled()
+    expect.soft(locate).not.toHaveBeenCalled()
+    expect(win.clicks).toEqual([])
+  })
 
-    const alwaysWin = fakeGoogleWindow('extension')
-    alwaysWin.page.visible.clear()
-    alwaysWin.page.visible.add('.passkey-prompt')
-    alwaysWin.page.visible.add('button.try-another')
-    const alwaysAdapter = createGoogleAuthAdapter({
+  it.for(['.list', '.prompt', '.alternative'])('stops at %s when the sign-in document changes', async (at) => {
+    const win = fakeGoogleWindow('cloud')
+    win.goto.mockImplementation(async () => { win.emitDocument('https://accounts.google.com') })
+    win.page.visible.clear()
+    win.page.visible.add('.prompt')
+    win.page.visible.add('.alternative')
+    const original = win.frame.locator.bind(win.frame)
+    let navigated = false
+    const afterNavigation: unknown[] = []
+    vi.spyOn(win.frame, 'locator').mockImplementation(selector => {
+      if (navigated) afterNavigation.push(selector)
+      const locator = original(selector)
+      if (selector === at && !navigated) {
+        navigated = true
+        win.emitDocument('')
+      }
+      return locator
+    })
+    let checks = 0
+    const adapter = createGoogleAuthAdapter({
       pollMs: 1,
-      cookies: 'native',
-      assistPasskey: 'always',
-      selectors,
+      loginLinkSelector: '',
+      assistRejectedBrowser: 'off',
+      selectors: { passkeyPrompt: '.prompt', selectionList: '.list', tryAnotherWay: '.alternative' },
+      isSignedIn: async () => ++checks === 2,
     })
-    const alwaysRun = openAuthWindow(alwaysAdapter, {
-      client: clientWith(vi.fn(async () => alwaysWin.frame)),
-    })
-    await vi.waitFor(() => expect(alwaysWin.clicks).toHaveLength(1))
-    // the extension reports no origin, so its documents arrive with ''
-    alwaysWin.emitDocument('')
-    await vi.waitFor(() => expect(alwaysWin.addStyleTag).toHaveBeenCalledTimes(1))
-    alwaysWin.page.avatarCount = 1
-    expect(await alwaysRun).toEqual({ status: 'authed', backend: 'extension' })
+    const outcome = await openAuthWindow(adapter, { client: clientWith(vi.fn(async () => win.frame)) })
+    expect(outcome.status).toBe('authed')
+    expect(navigated).toBe(true)
+    expect(afterNavigation).toEqual([])
+    expect(win.clicks).toEqual([])
   })
 
   it('clicks ServiceLogin only on the entry origin and applies passkey CSS only on accounts.google.com', async () => {
@@ -296,6 +322,7 @@ describe('Google auth adapter', () => {
     win.page.visible.add('.passkey-prompt')
     win.page.visible.add('button.try-another')
 
+    win.goto.mockImplementation(async () => { win.emitDocument('https://accounts.google.com') })
     const partialAdapter = createGoogleAuthAdapter({
       pollMs: 1,
       selectors: {
