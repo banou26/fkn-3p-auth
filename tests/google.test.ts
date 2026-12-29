@@ -142,13 +142,17 @@ describe('Google auth adapter', () => {
     expect(youtubeAuthAdapter()).not.toHaveProperty('sync')
   })
 
-  it('keeps default passkey selectors empty until live capture and validates interactionReason length', () => {
-    expect(GOOGLE_PASSKEY_SELECTORS).toEqual({
-      passkeyPrompt: '',
-      selectionList: '',
-      tryAnotherWay: '',
-      passkeyChoiceCss: '',
-    })
+  it('ships Google passkey selectors, hides passkey and security-key rows, and validates interactionReason length', () => {
+    expect(GOOGLE_PASSKEY_SELECTORS.passkeyPrompt).toContain('[data-illustration="passkey"]')
+    expect(GOOGLE_PASSKEY_SELECTORS.selectionList).toBe('[data-challengetype]')
+    expect(GOOGLE_PASSKEY_SELECTORS.tryAnotherWay).toBe('[jsname="eBSUOb"] button')
+    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).toContain('li:has([data-challengetype="2"][data-action="selectchallenge"])')
+    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).toContain('li:has([data-challengetype="53"][data-action="selectchallenge"])')
+    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).toContain('body:has([data-illustration="passkey"]) [jsname="Njthtb"]')
+    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).not.toContain('data-challengetype="1"')
+    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).not.toContain('data-challengetype="37"')
+    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).not.toContain('li:has([data-challengetype="53"])')
+    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).not.toContain('[data-challengetype="53"],')
     expect(() => createGoogleAuthAdapter({ interactionReason: 'r'.repeat(101) })).toThrow(TypeError)
   })
 
@@ -316,21 +320,16 @@ describe('Google auth adapter', () => {
     expect(await run).toEqual({ status: 'authed', backend: 'cloud' })
   })
 
-  it('does not click Try another way when selectionList selector is omitted', async () => {
+  it('does not click Try another way while the sign-in method list is present', async () => {
     const win = fakeGoogleWindow('cloud')
     win.page.visible.clear()
-    win.page.visible.add('.passkey-prompt')
-    win.page.visible.add('button.try-another')
+    win.page.visible.add(GOOGLE_PASSKEY_SELECTORS.passkeyPrompt)
+    win.page.visible.add(GOOGLE_PASSKEY_SELECTORS.tryAnotherWay)
+    win.page.visible.add(GOOGLE_PASSKEY_SELECTORS.selectionList)
 
     win.goto.mockImplementation(async () => { win.emitDocument('https://accounts.google.com') })
-    const partialAdapter = createGoogleAuthAdapter({
-      pollMs: 1,
-      selectors: {
-        passkeyPrompt: '.passkey-prompt',
-        tryAnotherWay: 'button.try-another',
-      },
-    })
-    const run = openAuthWindow(partialAdapter, {
+    const listAdapter = createGoogleAuthAdapter({ pollMs: 1 })
+    const run = openAuthWindow(listAdapter, {
       client: clientWith(vi.fn(async () => win.frame)),
     })
 
@@ -345,6 +344,7 @@ describe('Google auth adapter', () => {
       pollMs: 1,
       stepCooldownMs: 100,
       maxRejectedBrowserRetries: 2,
+      assistPasskey: 'off',
     })
 
     const win = fakeGoogleWindow('cloud')
@@ -436,7 +436,7 @@ describe('Google auth adapter', () => {
     noHide.page.visible.add(GOOGLE_REJECTED_BROWSER_SELECTORS.marker)
     noHide.page.visible.add(GOOGLE_REJECTED_BROWSER_SELECTORS.retry)
     const noHideRun = openAuthWindow(
-      createGoogleAuthAdapter({ pollMs: 1, stepCooldownMs: 50, maxRejectedBrowserRetries: 1, hideRejectedBrowser: false }),
+      createGoogleAuthAdapter({ pollMs: 1, stepCooldownMs: 50, maxRejectedBrowserRetries: 1, hideRejectedBrowser: false, assistPasskey: 'off' }),
       { client: clientWith(vi.fn(async () => noHide.frame)), now: () => noHideClock },
     )
     await vi.waitFor(() => expect(noHide.clicks).toHaveLength(1))
@@ -462,6 +462,7 @@ describe('Google auth adapter', () => {
       const modeRun = openAuthWindow(
         createGoogleAuthAdapter({
           pollMs: 1,
+          assistPasskey: 'off',
           ...(assistRejectedBrowser === undefined ? {} : { assistRejectedBrowser }),
         }),
         { client: clientWith(vi.fn(async () => modeWin.frame)), now: () => 1_000 },
@@ -488,7 +489,7 @@ describe('Google auth adapter', () => {
       capWin.page.visible.add(GOOGLE_REJECTED_BROWSER_SELECTORS.marker)
       capWin.page.visible.add(GOOGLE_REJECTED_BROWSER_SELECTORS.retry)
       const capRun = openAuthWindow(
-        createGoogleAuthAdapter({ pollMs: 1, maxRejectedBrowserRetries: badCap }),
+        createGoogleAuthAdapter({ pollMs: 1, maxRejectedBrowserRetries: badCap, assistPasskey: 'off' }),
         { client: clientWith(vi.fn(async () => capWin.frame)) },
       )
       await new Promise((resolve) => setTimeout(resolve, 20))
@@ -531,6 +532,7 @@ describe('Google auth adapter', () => {
         pollMs: 1,
         stepCooldownMs: 50,
         maxRejectedBrowserRetries: 1,
+        assistPasskey: 'off',
         rejectedBrowserSelectors: { marker: 'a.help-custom', retry: 'a.retry-custom' },
       }),
       { client: clientWith(vi.fn(async () => custom.frame)), now: () => customClock },
@@ -561,6 +563,7 @@ describe('Google auth adapter', () => {
       createGoogleAuthAdapter({
         pollMs: 1,
         maxRejectedBrowserRetries: 1,
+        assistPasskey: 'off',
         rejectedBrowserSelectors: { marker: 'a.help-custom', retry: 'a.retry-custom', hideCss: '', revealCss: '' },
       }),
       { client: clientWith(vi.fn(async () => blankCss.frame)) },

@@ -21,7 +21,8 @@ export type GoogleRejectedBrowserAssistMode = 'cloud-only' | 'always' | 'off'
 
 /**
  * DOM selectors and severity-0 CSS used by Google passkey fallback assists. Each selector may match only while its
- * screen is open: the assists ask whether it is in the document, not whether it is visible.
+ * screen is open: the assists ask whether it is in the document, not whether it is visible. `passkeyChoiceCss` hides
+ * unavailable passkey and security-key rows on method lists and the primary action on passkey prompt screens.
  */
 export type GooglePasskeySelectors = {
   passkeyPrompt: string
@@ -42,15 +43,35 @@ export type GoogleRejectedBrowserSelectors = {
   revealCss: string
 }
 
-/**
- * Default passkey selectors. Empty until they are verified against live `accounts.google.com`
- * challenge pages, which leaves the passkey assist off; pass `selectors` to turn it on.
- */
+// Names below were checked on Google's live accounts.google.com pages on 2026-12-30. Challenge lists render each
+// choice with data-challengetype (2 security key, 53 passkey; 1 password, 37 one-time code) and data-action selectchallenge,
+// while the "Try another way" row reuses type 53 with data-action accountrecovery. Passkey prompts show
+// data-illustration passkey; their bottom bar wraps Continue as Njthtb and Try another way as eBSUOb.
+const DEFAULT_PASSKEY_PROMPT_SELECTOR = [
+  '[data-illustration="passkey"]',
+  '[data-illustration="webauthn"]',
+  '[data-illustration="securityKeyLaptopAnim"]',
+].join(', ')
+const PASSKEY_HIDDEN_CHALLENGE_TYPES = ['2', '53']
+
+const buildPasskeyHideCss = (promptSelector: string, hiddenTypes: readonly string[]): string => {
+  const prompts = promptSelector.split(',').map(part => part.trim()).filter(Boolean)
+  const selectors = [
+    ...hiddenTypes.flatMap(type => [
+      `li:has([data-challengetype="${type}"][data-action="selectchallenge"])`,
+      `[data-challengetype="${type}"][data-action="selectchallenge"]`,
+    ]),
+    ...prompts.map(marker => `body:has(${marker}) [jsname="Njthtb"]`),
+  ]
+  return `${selectors.join(', ')} { display: none !important; }`
+}
+
+/** Default passkey selectors for Google's sign-in method lists and passkey prompt screens. */
 export const GOOGLE_PASSKEY_SELECTORS: GooglePasskeySelectors = {
-  passkeyPrompt: '',
-  selectionList: '',
-  tryAnotherWay: '',
-  passkeyChoiceCss: '',
+  passkeyPrompt: DEFAULT_PASSKEY_PROMPT_SELECTOR,
+  selectionList: '[data-challengetype]',
+  tryAnotherWay: '[jsname="eBSUOb"] button',
+  passkeyChoiceCss: buildPasskeyHideCss(DEFAULT_PASSKEY_PROMPT_SELECTOR, PASSKEY_HIDDEN_CHALLENGE_TYPES),
 }
 
 const buildRejectedHideCss = (marker: string, retry: string): string =>
@@ -134,8 +155,11 @@ const isThere = async (frame: WindowFrame, selector: string): Promise<boolean> =
  * - On `accounts.google.com` only, hides Google's rejected-browser screen via severity-0
  *   `addStyleTag`, clicks `"Try again"` with cooldown and retry cap, and reveals the screen after
  *   cooldown if still rejected past the retry budget.
- * - Passkey assistance is inactive by default. Even with custom settings, it leaves native windows
- *   and documents without a confirmed Google origin or cloud backend alone.
+ * - On cloud documents of `accounts.google.com` only, hides unavailable passkey and security-key rows
+ *   on Google's method lists, hides the primary action on passkey prompt screens, and clicks the
+ *   secondary action ("Try another way") with cooldown and a per-window cap. It leaves native windows
+ *   and documents without a confirmed Google origin or cloud backend alone, and never changes the
+ *   remembered-device checkbox or completes a verification step.
  * - The sign-in link and rejected-browser checks still support windows that report no origin.
  */
 export const createGoogleAuthAdapter = <TSession = void>(
