@@ -21,13 +21,15 @@ export type GoogleRejectedBrowserAssistMode = 'cloud-only' | 'always' | 'off'
 
 /**
  * DOM selectors and severity-0 CSS used by Google passkey fallback assists. Each selector may match only while its
- * screen is open: the assists ask whether it is in the document, not whether it is visible. `passkeyChoiceCss` hides
- * unavailable passkey and security-key rows on method lists and the primary action on passkey prompt screens.
+ * screen is open: the assists ask whether it is in the document, not whether it is visible.
  */
 export type GooglePasskeySelectors = {
+  /** The screens that ask for a passkey or a security key, each by the element around all of it. */
   passkeyPrompt: string
   selectionList: string
+  /** Looked for inside `passkeyPrompt` when left out: the screen that Google is leaving has a button of the same name. */
   tryAnotherWay: string
+  /** Hides the passkey and security-key rows of method lists, and the primary action inside `passkeyPrompt`. */
   passkeyChoiceCss: string
 }
 
@@ -43,36 +45,39 @@ export type GoogleRejectedBrowserSelectors = {
   revealCss: string
 }
 
-// Names below were checked on Google's live accounts.google.com pages on 2026-12-30. Challenge lists render each
-// choice with data-challengetype (2 security key, 53 passkey; 1 password, 37 one-time code) and data-action selectchallenge,
-// while the "Try another way" row reuses type 53 with data-action accountrecovery. Passkey prompts show
-// data-illustration passkey; their bottom bar wraps Continue as Njthtb and Try another way as eBSUOb.
-const DEFAULT_PASSKEY_PROMPT_SELECTOR = [
-  '[data-illustration="passkey"]',
-  '[data-illustration="webauthn"]',
-  '[data-illustration="securityKeyLaptopAnim"]',
-].join(', ')
-const PASSKEY_HIDDEN_CHALLENGE_TYPES = ['2', '53']
+// Google names the screens of its sign-in in `data-view-id`, alike in every language (the method list has no name). These ask for a passkey
+// or a security key, from its public sign-in scripts of 2027-01-02, without those that only Android's own account setup (`sk/mm`) and an
+// old iPhone app (`sk/iossmartlock`) open. Pictures do not tell them: the screens that ask the browser at once have none.
+const PASSKEY_VIEWS = [
+  'qBGn2c', // challenge/pk/presend
+  'gcew1d', // challenge/pk
+  'cmjrAf', // challenge/pk/error
+  'sm58p', // challenge/sk/presend
+  'gm7v4', // challenge/sk/webauthn
+  'oFSV3d', // challenge/sk/ioswebauthn
+  'eKcTaf', // challenge/sk/error
+]
 
-const buildPasskeyHideCss = (promptSelector: string, hiddenTypes: readonly string[]): string => {
-  const prompts = promptSelector.split(',').map(part => part.trim()).filter(Boolean)
-  const selectors = [
-    ...hiddenTypes.flatMap(type => [
-      `li:has([data-challengetype="${type}"][data-action="selectchallenge"])`,
-      `[data-challengetype="${type}"][data-action="selectchallenge"]`,
-    ]),
-    ...prompts.map(marker => `body:has(${marker}) [jsname="Njthtb"]`),
-  ]
-  return `${selectors.join(', ')} { display: none !important; }`
-}
+// On a method list 53 is the passkey and 2 the security key. "Try another way" is a row there too, which carries the type of the screen
+// before it and another action (seen live on 2026-12-30).
+const PASSKEY_ROWS = ['2', '53'].map(type => `[data-challengetype="${type}"][data-action="selectchallenge"]`)
 
-/** Default passkey selectors for Google's sign-in method lists and passkey prompt screens. */
-export const GOOGLE_PASSKEY_SELECTORS: GooglePasskeySelectors = {
-  passkeyPrompt: DEFAULT_PASSKEY_PROMPT_SELECTOR,
+// Google slides from one screen to the next and keeps both in the document for 0.3 s, longer in a window in the background. Every
+// screen names its actions alike (`Njthtb` the primary, `eBSUOb` the secondary one), so they are looked for inside the prompt alone: the
+// text of the screen before it moves in there for the slide, its actions do not.
+const passkeySelectorsFor = (passkeyPrompt: string): GooglePasskeySelectors => ({
+  passkeyPrompt,
   selectionList: '[data-challengetype]',
-  tryAnotherWay: '[jsname="eBSUOb"] button',
-  passkeyChoiceCss: buildPasskeyHideCss(DEFAULT_PASSKEY_PROMPT_SELECTOR, PASSKEY_HIDDEN_CHALLENGE_TYPES),
-}
+  tryAnotherWay: `:is(${passkeyPrompt}) [jsname="eBSUOb"] button`,
+  passkeyChoiceCss: `${[
+    ...PASSKEY_ROWS.flatMap(row => [`li:has(${row})`, row]),
+    `:is(${passkeyPrompt}) [jsname="Njthtb"]`,
+  ].join(', ')} { display: none !important; }`,
+})
+
+/** Default passkey selectors for Google's sign-in method lists and the screens that ask for a passkey or a security key. */
+export const GOOGLE_PASSKEY_SELECTORS: GooglePasskeySelectors =
+  passkeySelectorsFor(PASSKEY_VIEWS.map(view => `[data-view-id="${view}"]`).join(', '))
 
 const buildRejectedHideCss = (marker: string, retry: string): string =>
   `body:has(${marker}):has(${retry}) > * { opacity: 0 !important; pointer-events: none !important; }`
@@ -126,7 +131,8 @@ export type GoogleAuthAdapterOptions<TSession = void> = {
   extractSession?: (frame: Frame) => Promise<TSession>
 }
 
-const DEFAULT_MAX_TRY_ANOTHER_WAY_CLICKS = 2
+// Google can ask before and after the password, and each answer can take longer than the cooldown.
+const DEFAULT_MAX_TRY_ANOTHER_WAY_CLICKS = 4
 const DEFAULT_MAX_REJECTED_BROWSER_RETRIES = 2
 const DEFAULT_STEP_COOLDOWN_MS = 3_000
 const GOOGLE_ACCOUNTS_ORIGIN = 'https://accounts.google.com'
@@ -143,7 +149,7 @@ const normalizeRetryCap = (value: number | undefined, fallback: number): number 
 }
 
 // Not `isVisible()`: FKN refuses that on a page an app styled and someone typed on, as Google's is from the email on. Google
-// takes a screen out of the document as it leaves it (seen 2026-12-23, also with Back and Forward).
+// takes a screen out of the document once the next one has slid in (seen 2026-12-23, also with Back and Forward).
 const isThere = async (frame: WindowFrame, selector: string): Promise<boolean> =>
   await frame.locator(selector).count() > 0
 
@@ -156,10 +162,10 @@ const isThere = async (frame: WindowFrame, selector: string): Promise<boolean> =
  *   `addStyleTag`, clicks `"Try again"` with cooldown and retry cap, and reveals the screen after
  *   cooldown if still rejected past the retry budget.
  * - On cloud documents of `accounts.google.com` only, hides unavailable passkey and security-key rows
- *   on Google's method lists, hides the primary action on passkey prompt screens, and clicks the
- *   secondary action ("Try another way") with cooldown and a per-window cap. It leaves native windows
- *   and documents without a confirmed Google origin or cloud backend alone, and never changes the
- *   remembered-device checkbox or completes a verification step.
+ *   on Google's method lists, and on every screen that asks for a passkey or a security key hides the
+ *   primary action and clicks the secondary one ("Try another way") with cooldown and a per-window cap.
+ *   It leaves native windows and documents without a confirmed Google origin or cloud backend alone,
+ *   and never changes the remembered-device checkbox or completes a verification step.
  * - The sign-in link and rejected-browser checks still support windows that report no origin.
  */
 export const createGoogleAuthAdapter = <TSession = void>(
@@ -181,7 +187,7 @@ export const createGoogleAuthAdapter = <TSession = void>(
   )
   const stepCooldownMs = options.stepCooldownMs ?? DEFAULT_STEP_COOLDOWN_MS
   const selectors: GooglePasskeySelectors = {
-    ...GOOGLE_PASSKEY_SELECTORS,
+    ...passkeySelectorsFor(options.selectors?.passkeyPrompt || GOOGLE_PASSKEY_SELECTORS.passkeyPrompt),
     ...options.selectors,
   }
   const passkeyCss = options.hidePasskeyChoices === false ? '' : selectors.passkeyChoiceCss?.trim()
@@ -218,13 +224,14 @@ export const createGoogleAuthAdapter = <TSession = void>(
     ...(options.readTimeoutMs === undefined ? {} : { readTimeoutMs: options.readTimeoutMs }),
     ...(options.gotoTimeoutMs === undefined ? {} : { gotoTimeoutMs: options.gotoTimeoutMs }),
     onDocument: async (ctx, origin) => {
+      // An app that waits for something of its own first hands a document on after the next one has come.
+      if (ctx.signal.aborted) return
       const gen = (currentDocGen.get(ctx.frame) ?? 0) + 1
       currentDocGen.set(ctx.frame, gen)
-      passkeyDocument.delete(ctx.frame)
-      if (!isOn(origin, GOOGLE_ACCOUNTS_ORIGIN) || ctx.signal.aborted) return
+      if (!isOn(origin, GOOGLE_ACCOUNTS_ORIGIN)) return
 
       const styles: string[] = []
-      if (passkeyAssistEnabled && ctx.backend === 'cloud' && origin === GOOGLE_ACCOUNTS_ORIGIN && ctx.origin === origin) {
+      if (passkeyAssistEnabled && ctx.backend === 'cloud' && origin === GOOGLE_ACCOUNTS_ORIGIN) {
         passkeyDocument.set(ctx.frame, ctx.signal)
         if (passkeyCss) styles.push(passkeyCss)
       }
@@ -300,7 +307,6 @@ export const createGoogleAuthAdapter = <TSession = void>(
 
       if (
         !documentSignal ||
-        ctx.backend !== 'cloud' || ctx.origin !== GOOGLE_ACCOUNTS_ORIGIN ||
         !selectors.passkeyPrompt ||
         !selectors.selectionList ||
         !selectors.tryAnotherWay
@@ -310,14 +316,13 @@ export const createGoogleAuthAdapter = <TSession = void>(
       const clicks = tryAnotherWayClicks.get(ctx.frame) ?? 0
       if (clicks >= maxTryAnotherWayClicks) return
 
-      // A tick belongs to the window. Stop as soon as its document is replaced, even between two reads.
-      const stale = () => ctx.signal.aborted || documentSignal.aborted || passkeyDocument.get(ctx.frame) !== documentSignal
-      if (stale() || await isThere(ctx.frame, selectors.selectionList)) return
-      if (stale() || !(await isThere(ctx.frame, selectors.passkeyPrompt))) return
-      if (stale() || !(await isThere(ctx.frame, selectors.tryAnotherWay))) return
+      // A tick belongs to the window, the signal ends with the document: so a tick stops once that is replaced, even between two reads.
+      if (documentSignal.aborted || await isThere(ctx.frame, selectors.selectionList)) return
+      if (documentSignal.aborted || !(await isThere(ctx.frame, selectors.passkeyPrompt))) return
+      if (documentSignal.aborted || !(await isThere(ctx.frame, selectors.tryAnotherWay))) return
 
       await ctx.cooldown('google-try-another-way', stepCooldownMs, async () => {
-        if (stale()) return
+        if (documentSignal.aborted) return
         const current = tryAnotherWayClicks.get(ctx.frame) ?? 0
         if (current >= maxTryAnotherWayClicks) return
         tryAnotherWayClicks.set(ctx.frame, current + 1)

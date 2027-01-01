@@ -142,17 +142,7 @@ describe('Google auth adapter', () => {
     expect(youtubeAuthAdapter()).not.toHaveProperty('sync')
   })
 
-  it('ships Google passkey selectors, hides passkey and security-key rows, and validates interactionReason length', () => {
-    expect(GOOGLE_PASSKEY_SELECTORS.passkeyPrompt).toContain('[data-illustration="passkey"]')
-    expect(GOOGLE_PASSKEY_SELECTORS.selectionList).toBe('[data-challengetype]')
-    expect(GOOGLE_PASSKEY_SELECTORS.tryAnotherWay).toBe('[jsname="eBSUOb"] button')
-    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).toContain('li:has([data-challengetype="2"][data-action="selectchallenge"])')
-    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).toContain('li:has([data-challengetype="53"][data-action="selectchallenge"])')
-    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).toContain('body:has([data-illustration="passkey"]) [jsname="Njthtb"]')
-    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).not.toContain('data-challengetype="1"')
-    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).not.toContain('data-challengetype="37"')
-    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).not.toContain('li:has([data-challengetype="53"])')
-    expect(GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss).not.toContain('[data-challengetype="53"],')
+  it('refuses an interactionReason that is too long', () => {
     expect(() => createGoogleAuthAdapter({ interactionReason: 'r'.repeat(101) })).toThrow(TypeError)
   })
 

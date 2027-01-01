@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 // What the helper presses on pages as YouTube and Google send them (seen signed out on 2026-12-24), cut down to what is around their links,
-// and on Google's method lists and passkey prompts as its 2026-12-30 sign-in templates build them.
+// and on Google's method lists and the screens that ask for a passkey or a security key.
 import type { AuthBackend, AuthStepContext } from '../src'
+import type { GoogleAuthAdapterOptions } from '../src/google'
 
 import { expect, it } from 'vite-plus/test'
 
-import { createGoogleAuthAdapter, GOOGLE_PASSKEY_SELECTORS, youtubeAuthAdapter } from '../src/google'
+import { createGoogleAuthAdapter, youtubeAuthAdapter } from '../src/google'
 
 const pressedOn = async (origin: string, html: string): Promise<string[]> => {
   document.body.innerHTML = html
@@ -71,96 +72,110 @@ it.for([
 
 const G = 'https://accounts.google.com'
 
-const challengeRow = (type: string | null, label: string): string => {
-  const typeAttribute = type === null ? '' : ` data-challengetype="${type}"`
-  return `<li class="aZvCDf"><div class="VV3oRb" role="link" tabindex="0" jsname="EBHGs" data-challengeid="0" data-action="selectchallenge" data-challengeunavailable="false" data-accountrecovery="false"${typeAttribute}>${label}</div></li>`
-}
+// Google's screens, cut down from what its public sign-in scripts of 2027-01-02 build: each in an element that names it (the method list
+// has no name), with its actions.
+const action = (jsname: string, label: string) => `<div jsname="${jsname}"><button type="button" jsname="LgbsSe"><span>${label}</span></button></div>`
+const screen = (view: string, inside: string, { primary, secondary }: { primary?: string, secondary?: string } = {}) => `<c-wiz${view && ` data-view-id="${view}"`}><main jsname="bN97Pc">${inside}
+  <div jsname="DH6Rkf">${secondary ? `<div jsname="QkNstf">${action('eBSUOb', secondary)}</div>` : ''}${primary ? `<div jsname="DhK0U">${action('Njthtb', primary)}</div>` : ''}</div>
+</main></c-wiz>`
+const row = (type: string, label: string, does = 'selectchallenge') =>
+  `<li><div role="link" tabindex="0" data-action="${does}" data-challengetype="${type}">${label}</div></li>`
 
-const METHOD_LIST_PAGE = `<div id="yDmH0d"><c-wiz jsrenderer="challenge"><main class="Svhjgc" jsname="bN97Pc">
-  <ul class="Dl08I">
-    ${challengeRow('53', 'Use your passkey')}
-    ${challengeRow('1', 'Enter your password')}
-    ${challengeRow('2', 'Use your Security Key')}
-    ${challengeRow('37', 'Get a one-time security code <span>Sign in on another device with your passkey or security key to get a code</span>')}
-    <li class="aZvCDf"><div class="VV3oRb" role="link" tabindex="0" jsname="ZPoTod" data-action="accountrecovery" data-accountrecovery="true" data-challengetype="53">Try another way</div></li>
-  </ul>
-</main></c-wiz></div>`
+const LIST = screen('', `<ul>
+  ${row('53', 'Use your passkey')}
+  ${row('1', 'Enter your password')}
+  ${row('2', 'Use your Security Key')}
+  ${row('37', 'Get a one-time security code')}
+  ${row('9', 'Get a verification code by text message')}
+  ${row('39', 'Tap Yes on your phone')}
+  ${row('53', 'Try another way', 'accountrecovery')}
+</ul>`)
+const PASSWORD = screen('b5STy', '<input type="password">', { primary: 'Next', secondary: 'Forgot password?' })
+const TRUST = '<div jsname="mFUPlc"><input type="checkbox" checked>Don’t ask again on this device</div>'
+const PASSKEY = screen('qBGn2c', `<figure data-illustration="passkey"></figure>${TRUST}`, { primary: 'Continue', secondary: 'Try another way' })
 
-const PASSKEY_PROMPT_PAGE = (illustration: string): string => `<div id="yDmH0d"><c-wiz jsrenderer="challenge"><main class="Svhjgc" jsname="bN97Pc">
-  <h1 class="vAV9bf" id="headingText" jsname="r4nke">Use your passkey to confirm it&#8217;s really you</h1>
-  <figure class="LwQQGe" jsname="Ayj0Lb" aria-hidden="true" data-illustration="${illustration}"></figure>
-  <div class="JYXaTc lUWEgd" jsname="DH6Rkf" data-is-consent="false" data-is-primary-action-disabled="false" data-is-secondary-action-disabled="false" data-primary-action-label="Continue" data-secondary-action-label="Try another way">
-    <div class="FO2vFd" jsname="QkNstf"><div jscontroller="f8Gu1e" jsaction="click:cOuCgd;JIbuQc:JIbuQc;" jsname="eBSUOb" class="XjS9D TrZEUc mWv92d"><button type="button" jsname="LgbsSe"><span jsname="V67aGc">Try another way</span></button></div></div>
-    <div class="O1Slxf" jsname="DhK0U"><div class="TNTaPb" jsname="k77Iif"><div jscontroller="f8Gu1e" jsaction="click:cOuCgd;JIbuQc:JIbuQc;" jsname="Njthtb" class="XjS9D TrZEUc"><button type="button" jsname="LgbsSe"><span jsname="V67aGc">Continue</span></button></div></div></div>
-  </div>
-  <div class="myYH1 g9Mx" jscontroller="clOb9b" jsname="mFUPlc">Don&#8217;t ask again on this device</div>
-</main></c-wiz></div>`
+type Help = { backend?: AuthBackend | undefined, origin?: string, options?: GoogleAuthAdapterOptions, press?: () => Promise<void> }
 
-const runGoogleAssist = async (
-  html: string,
-  options: { backend?: AuthBackend | undefined, origin?: string } = {},
-) => {
-  const backend = 'backend' in options ? options.backend : 'cloud'
-  const origin = options.origin ?? G
+// The help on a page as it stands: what a person sees of its rows and buttons, and what was pressed for them.
+const helpOn = async (html: string, { origin = G, options = {}, press = async () => {}, ...rest }: Help = {}) => {
+  const backend = 'backend' in rest ? rest.backend : 'cloud'
+  document.head.innerHTML = ''
   document.body.innerHTML = html
-  const clicked: string[] = []
-  const styles: string[] = []
+  const pressed: (string | undefined)[] = []
   const locator = (selector: string) => ({
     first: () => locator(selector),
     count: async () => document.querySelectorAll(selector).length,
-    click: async () => { clicked.push(selector) },
+    click: async () => {
+      pressed.push(document.querySelector(selector)?.textContent)
+      await press()
+    },
   })
-  const frame = {
-    backend: () => backend,
-    locator,
-    addStyleTag: async ({ content }: { content?: string } = {}) => { styles.push(content ?? '') },
+  const addStyleTag = async ({ content }: { content: string }) => {
+    document.head.append(Object.assign(document.createElement('style'), { textContent: content }))
   }
-  const action = async (work: () => Promise<void>) => {
+  const run = async (work: () => Promise<void>) => {
     await work()
     return true
   }
-  const ctx = {
-    frame,
-    backend,
-    cookies: 'persistent',
-    origin,
-    signal: new AbortController().signal,
-    once: (_key: string, work: () => Promise<void>) => action(work),
-    cooldown: (_key: string, _ms: number, work: () => Promise<void>) => action(work),
-  } as unknown as AuthStepContext
-  const adapter = createGoogleAuthAdapter({ pollMs: 1, loginLinkSelector: '', assistRejectedBrowser: 'off' })
-  await adapter.onDocument?.(ctx, origin)
-  await adapter.onTick?.(ctx)
-  return { clicked, styles }
+  const contextOf = (signal: AbortSignal, at = origin) => ({
+    frame, backend, cookies: 'persistent', origin: at, signal,
+    once: (_key: string, work: () => Promise<void>) => run(work),
+    cooldown: (_key: string, _ms: number, work: () => Promise<void>) => run(work),
+  }) as unknown as AuthStepContext
+  const frame = { backend: () => backend, locator, addStyleTag }
+  const adapter = createGoogleAuthAdapter({ loginLinkSelector: '', assistRejectedBrowser: 'off', ...options })
+  const context = contextOf(new AbortController().signal)
+  await adapter.onDocument?.(context, origin)
+  const tick = async () => { await adapter.onTick?.(context) }
+  await tick()
+  const shown = () => [...document.querySelectorAll<HTMLElement>('li > div, button, [jsname="mFUPlc"]')].filter((element) => {
+    for (let at: HTMLElement | null = element; at; at = at.parentElement) if (getComputedStyle(at).display === 'none') return false
+    return true
+  }).map(element => element.textContent)
+  return { pressed, shown, tick, adapter, contextOf }
 }
 
-it('hides unavailable choices on the method list and leaves the person to choose', async () => {
-  const { clicked, styles } = await runGoogleAssist(METHOD_LIST_PAGE)
-  expect(clicked).toEqual([])
-  expect(styles).toEqual([GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss])
-  expect(document.querySelectorAll('[data-challengetype="53"]')).toHaveLength(2)
-  expect(document.querySelectorAll('[data-challengetype="53"][data-action="selectchallenge"]')).toHaveLength(1)
-  expect(document.querySelector('[data-challengetype="2"][data-action="selectchallenge"]')).not.toBeNull()
-  expect(document.querySelector('[data-challengetype="1"]')).not.toBeNull()
-  expect(document.querySelector('[data-challengetype="37"]')).not.toBeNull()
-  expect(document.querySelector('[data-action="accountrecovery"]')?.textContent).toBe('Try another way')
-  expect(styles[0]).toContain('li:has([data-challengetype="2"][data-action="selectchallenge"])')
-  expect(styles[0]).toContain('li:has([data-challengetype="53"][data-action="selectchallenge"])')
-  expect(styles[0]).not.toContain('data-challengetype="1"')
-  expect(styles[0]).not.toContain('data-challengetype="37"')
+it('hides the passkey and the security key from a list of methods, and leaves the choice to the person', async () => {
+  const { pressed, shown } = await helpOn(LIST)
+  expect(shown()).toEqual([
+    'Enter your password', 'Get a one-time security code', 'Get a verification code by text message', 'Tap Yes on your phone', 'Try another way',
+  ])
+  expect(pressed).toEqual([])
 })
 
 it.for([
-  'passkey',
-  'webauthn',
-  'securityKeyLaptopAnim',
-] as const)('hides Continue and presses Try another way on a passkey prompt: %s', async (illustration) => {
-  const { clicked, styles } = await runGoogleAssist(PASSKEY_PROMPT_PAGE(illustration))
-  expect(clicked).toEqual([GOOGLE_PASSKEY_SELECTORS.tryAnotherWay])
-  expect(styles).toEqual([GOOGLE_PASSKEY_SELECTORS.passkeyChoiceCss])
-  expect(styles[0]).toContain(`body:has([data-illustration="${illustration}"]) [jsname="Njthtb"]`)
-  expect(styles[0]).not.toContain('mFUPlc')
-  expect(document.querySelector('[jsname="mFUPlc"]')).not.toBeNull()
+  ['the passkey prompt', 'qBGn2c', 'Continue'],
+  ['the passkey prompt that lists the passkeys', 'qBGn2c', undefined],
+  ['the screen that asks for the passkey at once', 'gcew1d', undefined],
+  ['its error', 'cmjrAf', 'Try again'],
+  ['the security key prompt', 'sm58p', 'Yes'],
+  ['the screen that asks for the security key at once', 'gm7v4', undefined],
+  ['the same on an iPhone', 'oFSV3d', undefined],
+  ['its error', 'eKcTaf', 'Try again'],
+] as const)('goes on from %s (%s)', async ([, view, primary]) => {
+  const { pressed, shown } = await helpOn(screen(view, TRUST, { ...(primary ? { primary } : {}), secondary: 'Try another way' }))
+  expect(pressed).toEqual(['Try another way'])
+  expect(shown()).toEqual(['Don’t ask again on this device', 'Try another way'])
+  expect(document.querySelector<HTMLInputElement>('input')?.checked).toBe(true)
+})
+
+it.for([
+  ['forward', PASSWORD + PASSKEY],
+  ['back', PASSKEY + PASSWORD],
+] as const)('presses the button of the prompt while Google slides %s between it and the password', async ([, html]) => {
+  const { pressed, shown } = await helpOn(html)
+  expect(pressed).toEqual(['Try another way'])
+  expect(shown()).toEqual(expect.arrayContaining(['Next', 'Forgot password?']))
+  expect(shown()).not.toContain('Continue')
+})
+
+it.for([
+  ['the password', PASSWORD, ['Forgot password?', 'Next']],
+  ['a one-time security code', screen('Ojhzv', '<figure data-illustration="securityKeyOtpInputId"></figure>', { primary: 'Next', secondary: 'Try another way' }), ['Try another way', 'Next']],
+] as const)('leaves the screen for %s as it is', async ([, html, actions]) => {
+  const { pressed, shown } = await helpOn(html)
+  expect(pressed).toEqual([])
+  expect(shown()).toEqual(actions)
 })
 
 it.for([
@@ -169,7 +184,40 @@ it.for([
   ['cloud', 'https://www.youtube.com'],
   ['cloud', ''],
 ] as const)('leaves native and unconfirmed windows alone on backend %s and origin "%s"', async ([backend, origin]) => {
-  const { clicked, styles } = await runGoogleAssist(PASSKEY_PROMPT_PAGE('passkey'), { backend, origin })
-  expect(clicked).toEqual([])
-  expect(styles).toEqual([])
+  for (const html of [PASSKEY, LIST]) {
+    const { pressed } = await helpOn(html, { backend, origin })
+    expect(pressed).toEqual([])
+    expect(document.querySelector('style')).toBeNull()
+  }
+})
+
+it("keeps the choices with hidePasskeyChoices: false and still goes on, and takes 'always' as 'cloud-only'", async () => {
+  const kept = await helpOn(PASSKEY, { options: { hidePasskeyChoices: false } })
+  expect(kept.shown()).toContain('Continue')
+  expect(kept.pressed).toEqual(['Try another way'])
+  const always = await helpOn(PASSKEY, { options: { assistPasskey: 'always' } })
+  expect(always.shown()).not.toContain('Continue')
+  expect(always.pressed).toEqual(['Try another way'])
+})
+
+it('looks for the actions inside a prompt that the app names itself', async () => {
+  const html = screen('mine', '', { primary: 'Continue', secondary: 'Try another way' }) + PASSWORD
+  const { pressed, shown } = await helpOn(html, { options: { selectors: { passkeyPrompt: '[data-view-id="mine"]' } } })
+  expect(pressed).toEqual(['Try another way'])
+  expect(shown()).toEqual(['Try another way', 'Forgot password?', 'Next'])
+})
+
+it('presses four times at most, and counts a press that fails', async () => {
+  let presses = 0
+  const { pressed, tick } = await helpOn(PASSKEY, { press: async () => { if (++presses > 1) throw new Error('the page moved on') } })
+  for (let i = 0; i < 6; i += 1) await tick().catch(() => {})
+  expect(pressed).toHaveLength(4)
+})
+
+it.for([G, 'https://www.youtube.com'])('keeps helping when an app hands on a document of %s that has already gone', async (late) => {
+  const { pressed, tick, adapter, contextOf } = await helpOn(PASSWORD)
+  await adapter.onDocument?.(contextOf(AbortSignal.abort(), late), late)
+  document.body.innerHTML = PASSKEY
+  await tick()
+  expect(pressed).toEqual(['Try another way'])
 })
