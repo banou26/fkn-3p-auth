@@ -18,6 +18,7 @@ import {
   type AuthBackend,
   type AuthOutcome,
   type AuthStepContext,
+  type AuthSteps,
   type ClientSource,
   type CloudCookies,
   type FknClient,
@@ -142,6 +143,70 @@ const unlessAborted = (attaching: Promise<WindowFrame>, signal: AbortSignal | un
     attaching.then(resolve, reject).finally(() => signal?.removeEventListener('abort', onAbort))
   })
 
+/** Tells `onDocument` of each document of one window until `ended`, and gives every step there the origin it shows, `once` and `cooldown`. */
+const followWindow = (frame: WindowFrame, { onDocument }: AuthSteps, cookies: AttachCookies, now: () => number, ended: AbortSignal) => {
+  const backend: AuthBackend | undefined = frame.backend()
+  const onceKeys = new Set<string>()
+  const onceInFlight = new Set<string>()
+  const cooldownAt = new Map<string, number>()
+  const cooldownInFlight = new Set<string>()
+  let origin = ''
+  let documentController: AbortController | undefined
+
+  const createContext = (signal: AbortSignal): AuthStepContext => ({
+    frame,
+    backend,
+    cookies,
+    origin,
+    signal,
+    once: async (stepKey, action) => {
+      if (signal.aborted || onceKeys.has(stepKey) || onceInFlight.has(stepKey)) return false
+      onceInFlight.add(stepKey)
+      try {
+        await action()
+        onceKeys.add(stepKey)
+        return true
+      } finally {
+        onceInFlight.delete(stepKey)
+      }
+    },
+    cooldown: async (stepKey, cooldownMs, action) => {
+      if (signal.aborted || cooldownInFlight.has(stepKey)) return false
+      const at = now()
+      const last = cooldownAt.get(stepKey)
+      if (last !== undefined && at - last < cooldownMs) return false
+      cooldownInFlight.add(stepKey)
+      cooldownAt.set(stepKey, at)
+      try {
+        await action()
+        return true
+      } finally {
+        cooldownInFlight.delete(stepKey)
+      }
+    },
+  })
+
+  const documentArrived = (at: string) => {
+    if (ended.aborted) return
+    origin = at
+    if (!onDocument) return
+    documentController?.abort()
+    const controller = new AbortController()
+    documentController = controller
+    const ctx = createContext(controller.signal)
+    void Promise.resolve()
+      .then(() => {
+        if (controller.signal.aborted) return
+        return onDocument(ctx, at)
+      })
+      .catch(() => {})
+  }
+  ended.addEventListener('abort', () => documentController?.abort(), { once: true })
+  frame.on('document', (event) => documentArrived(event.origin), { signal: ended })
+
+  return { createContext, documentArrived }
+}
+
 const runAttachedWindow = async <TSession>(
   adapter: AuthAdapter<TSession>,
   options: OpenAuthWindowOptions,
@@ -178,7 +243,6 @@ const runAttachedWindow = async <TSession>(
   }
 
   const controller = new AbortController()
-  let activeDocController: AbortController | undefined
   let resolvedEnd = false
   let resolveEnded!: () => void
   const ended = new Promise<'closed'>((resolve) => {
@@ -198,51 +262,6 @@ const runAttachedWindow = async <TSession>(
   void frame.closed.then(resolveEnded, resolveEnded)
 
   const now = options.now ?? Date.now
-  const onceKeys = new Set<string>()
-  const onceInFlight = new Set<string>()
-  const cooldownAt = new Map<string, number>()
-  const cooldownInFlight = new Set<string>()
-  let origin = ''
-
-  const createStepHelpers = (signal: AbortSignal) => ({
-    once: async (stepKey: string, action: () => Promise<void>): Promise<boolean> => {
-      if (signal.aborted || onceKeys.has(stepKey) || onceInFlight.has(stepKey)) return false
-      onceInFlight.add(stepKey)
-      try {
-        await action()
-        onceKeys.add(stepKey)
-        return true
-      } finally {
-        onceInFlight.delete(stepKey)
-      }
-    },
-    cooldown: async (stepKey: string, cooldownMs: number, action: () => Promise<void>): Promise<boolean> => {
-      if (signal.aborted || cooldownInFlight.has(stepKey)) return false
-      const at = now()
-      const last = cooldownAt.get(stepKey)
-      if (last !== undefined && at - last < cooldownMs) return false
-      cooldownInFlight.add(stepKey)
-      cooldownAt.set(stepKey, at)
-      try {
-        await action()
-        return true
-      } finally {
-        cooldownInFlight.delete(stepKey)
-      }
-    },
-  })
-
-  const createContext = (signal: AbortSignal): AuthStepContext => {
-    const helpers = createStepHelpers(signal)
-    return {
-      frame,
-      backend,
-      cookies: activeCookies,
-      origin,
-      signal,
-      ...helpers,
-    }
-  }
 
   const failed = async (error: unknown): Promise<AuthOutcome<TSession>> => {
     await frame.close().catch(() => {})
@@ -276,26 +295,36 @@ const runAttachedWindow = async <TSession>(
       return { status: 'closed', ...outcomeTag }
     }
 
-    const onDocument = adapter.onDocument
-    const documentArrived = (at: string) => {
-      if (controller.signal.aborted) return
-      origin = at
-      if (!onDocument) return
-      activeDocController?.abort()
-      const docController = new AbortController()
-      activeDocController = docController
-      const onParentAbort = () => docController.abort()
-      controller.signal.addEventListener('abort', onParentAbort, { once: true })
-      const docCtx = createContext(docController.signal)
-      void Promise.resolve()
-        .then(() => {
-          if (docController.signal.aborted) return
-          return onDocument(docCtx, at)
-        })
-        .catch(() => {})
-        .finally(() => controller.signal.removeEventListener('abort', onParentAbort))
+    const readTimeoutMs = adapter.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS
+    const pollMs = adapter.pollMs ?? DEFAULT_POLL_MS
+
+    const { createContext, documentArrived } = followWindow(frame, adapter, activeCookies, now, controller.signal)
+
+    // A window that the website opens is the person's: what a step cannot do there is theirs to get past, so its errors go nowhere.
+    const followPopups = (opener: WindowFrame, steps: AuthSteps, openerEnded: AbortSignal) => {
+      const follow = async (popup: WindowFrame) => {
+        const gone = new AbortController()
+        const end = () => gone.abort()
+        // not with the window that opened it: FKN serves it on once that one is gone, and tells of it no second time
+        controller.signal.addEventListener('abort', end, { once: true, signal: gone.signal })
+        void popup.closed.then(end, end)
+        const followed = followWindow(popup, steps, activeCookies, now, gone.signal)
+        followPopups(popup, steps, gone.signal)
+        const { onTick } = steps
+        while (onTick && !gone.signal.aborted) {
+          await sleepAbortable(pollMs, gone.signal)
+          const ctx = followed.createContext(gone.signal)
+          // FKN tells of a window before its first page is there, and a step has to know whose page it is on
+          if (ctx.origin) await bounded(readTimeoutMs, gone.signal, 'onTick', () => onTick(ctx))
+        }
+      }
+      try {
+        opener.on('popup', ({ popup }) => void follow(popup), { signal: openerEnded })
+      } catch {
+        // `@fkn/lib` knows the event from 0.9.125 on, and throws at one that it does not know
+      }
     }
-    frame.on('document', (event) => documentArrived(event.origin), { signal: controller.signal })
+    if (adapter.popup) followPopups(frame, adapter.popup, controller.signal)
 
     if (selectionFor(adapter, activeCookies)) {
       // Its first page arrived before anyone could listen, and may have sent the window on to another site since.
@@ -317,9 +346,6 @@ const runAttachedWindow = async <TSession>(
         return await failed(error)
       }
     }
-
-    const readTimeoutMs = adapter.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS
-    const pollMs = adapter.pollMs ?? DEFAULT_POLL_MS
 
     // Runs one adapter step under the read timeout: 'closed' once the window ended (checked before any error is
     // judged, since a closed window's calls reject too), `fatal` with an error no later tick can get past, or the
@@ -371,7 +397,6 @@ const runAttachedWindow = async <TSession>(
     }
   } finally {
     controller.abort()
-    activeDocController?.abort()
     options.signal?.removeEventListener('abort', onExternalAbort)
   }
 }
@@ -379,8 +404,8 @@ const runAttachedWindow = async <TSession>(
 /**
  * Opens an authentication window on `@fkn/lib` synchronously inside the caller's activation turn,
  * navigates to `adapter.entryUrl` at `'commit'` (or opens on it, with `adapter.sync`), drives optional
- * document/tick assists, and closes the window once `adapter.isSignedIn` returns `true` so cloud jar
- * cookies commit before resolving.
+ * document/tick assists there and, with `adapter.popup`, in the windows that its website opens, and closes
+ * the window once `adapter.isSignedIn` returns `true` so cloud jar cookies commit before resolving.
  */
 export const openAuthWindow = <TSession = void>(
   adapter: AuthAdapter<TSession>,

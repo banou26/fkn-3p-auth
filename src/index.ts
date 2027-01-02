@@ -28,6 +28,7 @@ export type {
   AuthBackend,
   AuthOutcome,
   AuthStepContext,
+  AuthSteps,
   ClientSource,
   CloudCookies,
   FknClient,

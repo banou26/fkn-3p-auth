@@ -1,7 +1,7 @@
 import type { AttachCookies, CategoryRequest, Frame, WindowFrame } from '@fkn/lib'
 
 import { assertPermissionReasons } from './errors.js'
-import type { AuthAdapter, AuthStepContext, CloudCookies, SyncSelection } from './types.js'
+import type { AuthAdapter, AuthStepContext, AuthSteps, CloudCookies, SyncSelection } from './types.js'
 
 /** Default hosts covered by Google / YouTube authentication flows. */
 export const DEFAULT_GOOGLE_DOMAINS: readonly string[] = ['www.youtube.com', 'accounts.google.com']
@@ -109,19 +109,9 @@ export const GOOGLE_REJECTED_BROWSER_SELECTORS: GoogleRejectedBrowserSelectors =
   revealCss: buildRejectedRevealCss(DEFAULT_REJECTED_MARKER, DEFAULT_REJECTED_RETRY),
 }
 
-/** Options for `createGoogleAuthAdapter` and `youtubeAuthAdapter`. */
-export type GoogleAuthAdapterOptions<TSession = void> = {
-  id?: string
-  entryUrl?: string
-  domains?: string[]
-  cookies?: AttachCookies | (() => AttachCookies)
-  fallbackCookies?: CloudCookies
-  sync?: SyncSelection
-  window?: { width?: number, height?: number }
-  loginLinkSelector?: string
-  signedInSelector?: string
+/** Options for `googleAuthSteps`. */
+export type GoogleAuthStepsOptions = {
   interactionReason?: string
-  permissions?: CategoryRequest[] | ((ctx: { cookies: AttachCookies }) => CategoryRequest[])
   assistPasskey?: GooglePasskeyAssistMode
   hidePasskeyChoices?: boolean
   maxTryAnotherWayClicks?: number
@@ -131,6 +121,20 @@ export type GoogleAuthAdapterOptions<TSession = void> = {
   stepCooldownMs?: number
   selectors?: Partial<GooglePasskeySelectors>
   rejectedBrowserSelectors?: Partial<GoogleRejectedBrowserSelectors>
+}
+
+/** Options for `createGoogleAuthAdapter` and `youtubeAuthAdapter`. */
+export type GoogleAuthAdapterOptions<TSession = void> = GoogleAuthStepsOptions & {
+  id?: string
+  entryUrl?: string
+  domains?: string[]
+  cookies?: AttachCookies | (() => AttachCookies)
+  fallbackCookies?: CloudCookies
+  sync?: SyncSelection
+  window?: { width?: number, height?: number }
+  loginLinkSelector?: string
+  signedInSelector?: string
+  permissions?: CategoryRequest[] | ((ctx: { cookies: AttachCookies }) => CategoryRequest[])
   pollMs?: number
   readTimeoutMs?: number
   gotoTimeoutMs?: number
@@ -161,10 +165,9 @@ const isThere = async (frame: WindowFrame, selector: string): Promise<boolean> =
   await frame.locator(selector).count() > 0
 
 /**
- * Builds an `AuthAdapter` for Google-backed sign-in flows across `@fkn/lib`:
- * - Includes `accounts.google.com` in `domains` by default so popup assists stay inside scope.
- * - Requests `'interaction'` only by default (never `'evaluation'` on `accounts.google.com`).
- * - Clicks `loginLinkSelector` once it is there, only while the window shows the `entryUrl` origin.
+ * The part of `createGoogleAuthAdapter` for Google's own pages, for an app that signs people in at another site: as the `popup` of its
+ * adapter where that site opens Google in a second window, or spread into the adapter where Google comes in the same one. Needs
+ * `accounts.google.com` in the adapter's `domains`, and asks for `'interaction'` at the first press unless the adapter's `permissions` did.
  * - On `accounts.google.com` only, hides Google's rejected-browser screen via severity-0
  *   `addStyleTag`, clicks `"Try again"` with cooldown and retry cap, and reveals the screen after
  *   cooldown if still rejected past the retry budget.
@@ -173,16 +176,12 @@ const isThere = async (frame: WindowFrame, selector: string): Promise<boolean> =
  *   primary action and clicks the secondary one ("Try another way") with cooldown and a per-window cap.
  *   It leaves native windows and documents without a confirmed Google origin or cloud backend alone,
  *   and never changes the remembered-device checkbox or completes a verification step.
- * - The sign-in link and rejected-browser checks still support windows that report no origin.
+ * - The rejected-browser checks still support windows that report no origin.
  */
-export const createGoogleAuthAdapter = <TSession = void>(
-  options: GoogleAuthAdapterOptions<TSession> = {},
-): AuthAdapter<TSession> => {
+export const googleAuthSteps = (options: GoogleAuthStepsOptions = {}): Required<AuthSteps> => {
   const interactionReason = options.interactionReason ?? DEFAULT_GOOGLE_INTERACTION_REASON
   assertPermissionReasons([{ category: 'interaction', reason: interactionReason }])
 
-  const loginLinkSelector = options.loginLinkSelector ?? YOUTUBE_LOGIN_LINK
-  const signedInSelector = options.signedInSelector ?? '#avatar-btn'
   const assistPasskey = options.assistPasskey ?? 'cloud-only'
   const passkeyAssistEnabled = assistPasskey === 'cloud-only' || assistPasskey === 'always'
   const maxTryAnotherWayClicks = options.maxTryAnotherWayClicks ?? DEFAULT_MAX_TRY_ANOTHER_WAY_CLICKS
@@ -219,21 +218,8 @@ export const createGoogleAuthAdapter = <TSession = void>(
   const rejectedBrowserClicks = new WeakMap<WindowFrame, number>()
   const currentDocGen = new WeakMap<WindowFrame, number>()
   const hiddenDocGen = new WeakMap<WindowFrame, number>()
-  const entryUrl = options.entryUrl ?? 'https://www.youtube.com/'
-  const entryOrigin = new URL(entryUrl).origin
 
   return {
-    id: options.id ?? 'google',
-    entryUrl,
-    domains: [...(options.domains ?? DEFAULT_GOOGLE_DOMAINS)],
-    cookies: options.cookies ?? 'persistent',
-    ...(options.fallbackCookies === undefined ? {} : { fallbackCookies: options.fallbackCookies }),
-    ...(options.sync === undefined ? {} : { sync: options.sync }),
-    ...(options.window === undefined ? {} : { window: options.window }),
-    permissions: options.permissions ?? [{ category: 'interaction', reason: interactionReason }],
-    ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
-    ...(options.readTimeoutMs === undefined ? {} : { readTimeoutMs: options.readTimeoutMs }),
-    ...(options.gotoTimeoutMs === undefined ? {} : { gotoTimeoutMs: options.gotoTimeoutMs }),
     onDocument: async (ctx, origin) => {
       // An app that waits for something of its own first hands a document on after the next one has come.
       if (ctx.signal.aborted) return
@@ -265,14 +251,6 @@ export const createGoogleAuthAdapter = <TSession = void>(
     },
     onTick: async (ctx) => {
       const documentSignal = passkeyDocument.get(ctx.frame)
-      if (loginLinkSelector && isOn(ctx.origin, entryOrigin)) {
-        if (await isThere(ctx.frame, loginLinkSelector)) {
-          await ctx.once('click-service-login', async () => {
-            await ctx.frame.locator(loginLinkSelector).first().click({ reason: interactionReason })
-          })
-        }
-      }
-
       if (
         isOn(ctx.origin, GOOGLE_ACCOUNTS_ORIGIN) &&
         canAssistRejectedBrowser(assistRejectedBrowser, ctx) &&
@@ -340,6 +318,52 @@ export const createGoogleAuthAdapter = <TSession = void>(
         await ctx.frame.locator(selectors.tryAnotherWay).first().click({ reason: interactionReason })
       })
     },
+  }
+}
+
+/**
+ * Builds an `AuthAdapter` for Google-backed sign-in flows across `@fkn/lib`:
+ * - Includes `accounts.google.com` in `domains` by default so popup assists stay inside scope.
+ * - Requests `'interaction'` only by default (never `'evaluation'` on `accounts.google.com`).
+ * - Clicks `loginLinkSelector` once it is there, only while the window shows the `entryUrl` origin. This
+ *   still supports windows that report no origin.
+ * - Runs `googleAuthSteps` in the window, and in those that its website opens.
+ */
+export const createGoogleAuthAdapter = <TSession = void>(
+  options: GoogleAuthAdapterOptions<TSession> = {},
+): AuthAdapter<TSession> => {
+  const steps = googleAuthSteps(options)
+  const interactionReason = options.interactionReason ?? DEFAULT_GOOGLE_INTERACTION_REASON
+  const loginLinkSelector = options.loginLinkSelector ?? YOUTUBE_LOGIN_LINK
+  const signedInSelector = options.signedInSelector ?? '#avatar-btn'
+  const entryUrl = options.entryUrl ?? 'https://www.youtube.com/'
+  const entryOrigin = new URL(entryUrl).origin
+
+  return {
+    id: options.id ?? 'google',
+    entryUrl,
+    domains: [...(options.domains ?? DEFAULT_GOOGLE_DOMAINS)],
+    cookies: options.cookies ?? 'persistent',
+    ...(options.fallbackCookies === undefined ? {} : { fallbackCookies: options.fallbackCookies }),
+    ...(options.sync === undefined ? {} : { sync: options.sync }),
+    ...(options.window === undefined ? {} : { window: options.window }),
+    permissions: options.permissions ?? [{ category: 'interaction', reason: interactionReason }],
+    ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
+    ...(options.readTimeoutMs === undefined ? {} : { readTimeoutMs: options.readTimeoutMs }),
+    ...(options.gotoTimeoutMs === undefined ? {} : { gotoTimeoutMs: options.gotoTimeoutMs }),
+    onDocument: steps.onDocument,
+    onTick: async (ctx) => {
+      if (loginLinkSelector && isOn(ctx.origin, entryOrigin)) {
+        if (await isThere(ctx.frame, loginLinkSelector)) {
+          await ctx.once('click-service-login', async () => {
+            await ctx.frame.locator(loginLinkSelector).first().click({ reason: interactionReason })
+          })
+        }
+      }
+
+      await steps.onTick(ctx)
+    },
+    popup: steps,
     isSignedIn: options.isSignedIn
       ?? (async (frame) => await frame.locator(signedInSelector).first().count() > 0),
     ...(options.extractSession === undefined ? {} : { extractSession: options.extractSession }),

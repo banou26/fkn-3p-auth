@@ -73,6 +73,29 @@ const adapter: AuthAdapter = {
 - A `'native'` window saves nothing in the account and goes without the list. Its `fallbackCookies: 'synced'` window takes it.
 - Without `sync` nothing changes.
 
+#### `popup`: a second window that the website opens
+
+A site's own "Sign in with Google" often opens a window of its own. An adapter's `popup` names the two steps `onDocument` and `onTick` for each of those, and for the windows that they open, from `@fkn/lib` 0.9.125:
+
+```ts
+import type { AuthAdapter } from '@banou/fkn-3p-auth'
+import { googleAuthSteps } from '@banou/fkn-3p-auth/google'
+
+const adapter: AuthAdapter = {
+  id: 'example',
+  entryUrl: 'https://example.org/login',
+  domains: ['example.org', 'accounts.google.com'],
+  permissions: [{ category: 'interaction', reason: 'Help navigate Google sign-in steps' }],
+  popup: googleAuthSteps(),
+  isSignedIn: (frame) => frame.locator('#account-menu').exists(),
+}
+```
+
+- `ctx.frame` is that window there, and `once` and `cooldown` are its own. `onTick` waits for its first page, so `ctx.origin` is known. `isSignedIn` still looks at the app's window.
+- What fails in such a window never ends the sign-in: the person goes on there by themselves.
+- It reaches the same `domains` with the same permissions, so a host that it only passes through can be left out. A press that nobody allowed yet asks in that window.
+- Cloud windows only. With `cookies: 'ephemeral'` FKN stops a second window, and it does not tell of one without an opener, as a link with `target="_blank"` opens it. The extension and an older `@fkn/lib` tell of none.
+
 ### `clearThirdPartyCookies(options)`
 
 Signs out of a site by clearing its cookies (`domains`) in one of FKN's cloud jars (`cookies`, `'persistent'` by default), through an off-screen hidden iframe that is removed in `finally`. With `cookies: 'synced'` that is the app's own jar on this device, the whole site in it whatever a `sync` named: a sign-in saved in the person's FKN account stays there for their other devices. A session the viewer's own browser keeps, which the extension uses, stays: the result is then `{ cleared: false, reason: 'extension-unsupported' }`.
@@ -110,4 +133,5 @@ Provides `createGoogleAuthAdapter` and `youtubeAuthAdapter`:
 - Hides Google's `/v3/signin/rejected` ("browser or app may not be secure") screen via severity-0 `addStyleTag` and clicks `"Try again"` up to `maxRejectedBrowserRetries` (`2` by default) with cooldown (`stepCooldownMs`, `3,000` ms) while `assistRejectedBrowser` (`'cloud-only'` by default) applies, then reveals the page if still rejected after the retry budget is exhausted.
 - On cloud documents of `accounts.google.com` only, where a passkey, a security key or the screen lock cannot work: hides their rows on Google's method lists, and on every screen that asks for one, before or after the password, hides the primary action and presses **Try another way**, up to `maxTryAnotherWayClicks` times per window (`4` by default) with cooldown (`stepCooldownMs`). The remembered-device checkbox and every other way to sign in stay as they are, and the person chooses among them.
 - Passkey assistance applies only when the window reports the cloud backend and the current document reports `https://accounts.google.com`, even with custom `selectors`. Native extension windows, unknown backends, and documents on another origin keep Google's normal passkey behavior. With `sync`, the first page reports no address, so open the window on a page before Google's. The legacy `assistPasskey: 'always'` option has the same scope as `'cloud-only'`. Set `assistPasskey: 'off'` to disable passkey assistance, or `hidePasskeyChoices: false` to keep the choices and primary action visible while keeping the bounded **Try another way** presses. Of `selectors`, a `passkeyPrompt` of your own is enough (the element around Google's screen, or a mark that only this screen holds, without `:has()`, `:is()` or `:where()`): the other selectors follow from it.
+- Does the same for Google's pages in a second window that the website opens, counted for each window. `googleAuthSteps(options)` is that part alone, for [an adapter of your own](#popup-a-second-window-that-the-website-opens).
 - The sign-in link and rejected-browser checks continue to work when the extension reports an empty origin. Their settings are independent of passkey assistance.

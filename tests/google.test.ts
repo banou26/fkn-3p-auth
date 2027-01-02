@@ -3,13 +3,14 @@ import type { WindowFrame } from '@fkn/lib'
 import { isLocatorInvalid, isLocatorUnsupported, isPermissionDenied, LOCATOR_DENIED, LOCATOR_INVALID } from '@fkn/lib'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { openAuthWindow, type AuthBackend, type FknClient } from '../src'
+import { openAuthWindow, type AuthAdapter, type AuthBackend, type FknClient } from '../src'
 import {
   createGoogleAuthAdapter,
   DEFAULT_GOOGLE_DOMAINS,
   DEFAULT_GOOGLE_INTERACTION_REASON,
   GOOGLE_PASSKEY_SELECTORS,
   GOOGLE_REJECTED_BROWSER_SELECTORS,
+  googleAuthSteps,
   youtubeAuthAdapter,
 } from '../src/google'
 
@@ -35,6 +36,7 @@ const fakeGoogleWindow = (backend: AuthBackend | undefined) => {
     avatarCount: 0,
   }
   const docListeners = new Set<(event: { type: 'document', origin: string }) => void>()
+  const popupListeners = new Set<(event: { type: 'popup', popup: WindowFrame }) => void>()
   let resolveClosed!: () => void
   const closed = new Promise<void>((resolve) => { resolveClosed = resolve })
   const clicks: { selector: string, reason?: string }[] = []
@@ -76,10 +78,11 @@ const fakeGoogleWindow = (backend: AuthBackend | undefined) => {
     evaluate,
     addStyleTag,
     locator: (selector: string) => makeLocator(selector),
-    on: vi.fn((type: string, listener: (event: { type: 'document', origin: string }) => void, opts?: { signal?: AbortSignal }) => {
-      if (type !== 'document' || opts?.signal?.aborted) return
-      docListeners.add(listener)
-      opts?.signal?.addEventListener('abort', () => { docListeners.delete(listener) }, { once: true })
+    on: vi.fn((type: 'document' | 'popup', listener: (event: never) => void, opts?: { signal?: AbortSignal }) => {
+      if (opts?.signal?.aborted) return
+      const listeners: Set<(event: never) => void> = type === 'document' ? docListeners : popupListeners
+      listeners.add(listener)
+      opts?.signal?.addEventListener('abort', () => { listeners.delete(listener) }, { once: true })
     }),
   } as unknown as WindowFrame
 
@@ -95,6 +98,9 @@ const fakeGoogleWindow = (backend: AuthBackend | undefined) => {
     emitDocument: (origin: string) => {
       styled = false
       for (const listener of docListeners) listener({ type: 'document', origin })
+    },
+    emitPopup: (popup: WindowFrame) => {
+      for (const listener of popupListeners) listener({ type: 'popup', popup })
     },
   }
 }
@@ -618,5 +624,118 @@ describe('Google auth adapter', () => {
       client: clientWith(vi.fn(async () => fatalStyleWin.frame)),
     })).toEqual({ status: 'failed', backend: 'cloud', error: fatalStyleErr })
     expect(fatalStyleWin.clicks).toHaveLength(0)
+  })
+})
+
+describe('Google in a second window that a website opens', () => {
+  const { passkeyPrompt, tryAnotherWay, passkeyChoiceCss } = GOOGLE_PASSKEY_SELECTORS
+  const { marker, retry, hideCss, revealCss } = GOOGLE_REJECTED_BROWSER_SELECTORS
+  const STORE = 'https://store.test'
+  const store = { entryUrl: `${STORE}/login`, domains: ['store.test', 'accounts.google.com'], pollMs: 1, readTimeoutMs: 50 }
+  const press = (selector: string) => ({ selector, reason: DEFAULT_GOOGLE_INTERACTION_REASON })
+  // time for a press too many
+  const ticks = () => new Promise((resolve) => setTimeout(resolve, 30))
+  const pressed = async (one: { clicks: unknown[] }, times: number) => {
+    await vi.waitFor(() => expect(one.clicks.length).toBeGreaterThanOrEqual(times))
+    await ticks()
+  }
+
+  // the window of a store with the adapter's steps, and the second one that its "Sign in with Google" opens
+  const open = async (adapter: AuthAdapter) => {
+    const win = fakeGoogleWindow('cloud')
+    const popup = fakeGoogleWindow('cloud')
+    const outcome = openAuthWindow(adapter, { client: clientWith(vi.fn(async () => win.frame)) })
+    await vi.waitFor(() => expect(win.goto).toHaveBeenCalled())
+    win.emitDocument(STORE)
+    win.emitPopup(popup.frame)
+    return { win, popup, finish: () => { win.page.avatarCount = 1; return outcome } }
+  }
+
+  it('gets the help of the adapter with a cap of its own, and no press on a sign-in link', async () => {
+    const adapter = createGoogleAuthAdapter({ ...store, loginLinkSelector: SIGN_IN_LINK, stepCooldownMs: 0, maxTryAnotherWayClicks: 2 })
+    const { win, popup, finish } = await open(adapter)
+    // it shows a page of the store first, with the same link and the marks of Google's refusal, and the page is there before FKN tells whose it is
+    popup.page.visible.add(marker).add(retry)
+    await ticks()
+    popup.emitDocument(STORE)
+    await ticks()
+    expect([popup.clicks, popup.styles]).toEqual([[], []])
+    popup.page.visible.clear()
+
+    for (const one of [win, popup]) {
+      one.page.visible.add(passkeyPrompt).add(tryAnotherWay)
+      one.emitDocument('https://accounts.google.com')
+    }
+    await pressed(win, 3)
+    await pressed(popup, 2)
+    expect(popup.clicks).toEqual([press(tryAnotherWay), press(tryAnotherWay)])
+    expect(popup.styles).toEqual([{ content: `${passkeyChoiceCss}\n${hideCss}` }])
+    // CONTROL: the app's own window, where the link is pressed once and the count is another one
+    expect(win.clicks).toEqual([press(SIGN_IN_LINK), press(tryAnotherWay), press(tryAnotherWay)])
+    expect(await finish()).toEqual({ status: 'authed', backend: 'cloud' })
+  })
+
+  it('gets the same from `googleAuthSteps` in the adapter of another site, where it is given as `popup`', async () => {
+    const isSignedIn: AuthAdapter['isSignedIn'] = async (frame) => await frame.locator('#avatar-btn').count() > 0
+    const steps = googleAuthSteps({ stepCooldownMs: 0, maxTryAnotherWayClicks: 1, maxRejectedBrowserRetries: 1 })
+    const { win, popup, finish } = await open({ id: 'store', ...store, isSignedIn, popup: steps })
+    for (const one of [win, popup]) {
+      one.page.visible.add(passkeyPrompt).add(tryAnotherWay)
+      one.emitDocument('https://accounts.google.com')
+    }
+    await pressed(popup, 1)
+    expect(popup.clicks).toEqual([press(tryAnotherWay)])
+    expect([win.clicks, win.styles]).toEqual([[], []])
+
+    // "This browser or app may not be secure": tried again once, and then shown
+    popup.page.visible = new Set([marker, retry])
+    popup.emitDocument('https://accounts.google.com')
+    await vi.waitFor(() => expect(popup.styles).toHaveLength(3))
+    await ticks()
+    expect(popup.clicks).toEqual([press(tryAnotherWay), press(retry)])
+    expect(popup.styles.map(({ content }) => content)).toEqual([`${passkeyChoiceCss}\n${hideCss}`, `${passkeyChoiceCss}\n${hideCss}`, revealCss])
+    expect(await finish()).toEqual({ status: 'authed', backend: 'cloud' })
+  })
+
+  it('gets nothing from steps that an adapter takes for the app\'s own window alone', async () => {
+    const isSignedIn: AuthAdapter['isSignedIn'] = async (frame) => await frame.locator('#avatar-btn').count() > 0
+    const { win, popup, finish } = await open({ id: 'store', ...store, isSignedIn, ...googleAuthSteps({ stepCooldownMs: 0, maxTryAnotherWayClicks: 1 }) })
+    for (const one of [win, popup]) {
+      one.page.visible.add(passkeyPrompt).add(tryAnotherWay)
+      one.emitDocument('https://accounts.google.com')
+    }
+    await pressed(win, 1)
+    expect(win.clicks).toEqual([press(tryAnotherWay)])
+    expect([popup.clicks, popup.styles]).toEqual([[], []])
+    expect(await finish()).toEqual({ status: 'authed', backend: 'cloud' })
+  })
+
+  it('keeps what it knows of one window apart from another that is open at the same time', async () => {
+    const isSignedIn: AuthAdapter['isSignedIn'] = async (frame) => await frame.locator('#avatar-btn').count() > 0
+    const steps = googleAuthSteps({ stepCooldownMs: 200, maxTryAnotherWayClicks: 1, maxRejectedBrowserRetries: 1 })
+    const { win, popup, finish } = await open({ id: 'store', ...store, isSignedIn, popup: steps })
+    const other = fakeGoogleWindow('cloud')
+    win.emitPopup(other.frame)
+    for (const one of [popup, other]) one.emitDocument('https://accounts.google.com')
+    await ticks()
+
+    // the other one goes on to the store, and the prompt in this one is still Google's
+    other.emitDocument(STORE)
+    await ticks()
+    popup.page.visible.add(passkeyPrompt).add(tryAnotherWay)
+    await pressed(popup, 1)
+
+    // a new page in the other one while this one hides a refusal, which has to be shown again all the same
+    popup.page.visible = new Set([marker, retry])
+    popup.emitDocument('https://accounts.google.com')
+    await pressed(popup, 2)
+    other.emitDocument('https://accounts.google.com')
+    await vi.waitFor(() => expect(popup.styles.at(-1)).toEqual({ content: revealCss }))
+    expect([popup.clicks, other.clicks]).toEqual([[press(tryAnotherWay), press(retry)], []])
+    expect(await finish()).toEqual({ status: 'authed', backend: 'cloud' })
+  })
+
+  it('refuses a reason that is too long, like the adapter', () => {
+    expect(() => googleAuthSteps({ interactionReason: 'x'.repeat(201) })).toThrow(TypeError)
   })
 })

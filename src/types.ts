@@ -82,9 +82,18 @@ export type AuthAdapter<TSession = void> = {
   prepare?: (ctx: AuthStepContext) => Promise<void>
   onDocument?: (ctx: AuthStepContext, origin: string) => Promise<void>
   onTick?: (ctx: AuthStepContext) => Promise<void>
+  /**
+   * The same two steps for each window that the website opens itself, as its "Sign in with Google" can, and for those that such a window opens.
+   * `ctx.frame` is that window, its `once` and `cooldown` are its own, and `onTick` waits for its first page, so `ctx.origin` is known. What fails there
+   * never ends the sign-in. Cloud windows only, from `@fkn/lib` 0.9.125, and none with `cookies: 'ephemeral'` or without an opener (`target="_blank"`).
+   */
+  popup?: AuthSteps
   isSignedIn: (frame: Frame, ctx: AuthStepContext) => Promise<boolean>
   extractSession?: (frame: Frame) => Promise<TSession>
 }
+
+/** What is done in a window of a sign-in, as each document arrives and every `pollMs`. */
+export type AuthSteps = Pick<AuthAdapter, 'onDocument' | 'onTick'>
 
 /** Resolves a synchronous `FknClient` instance or returns `undefined` when not ready. */
 export const resolveClient = (source: ClientSource): FknClient | undefined =>

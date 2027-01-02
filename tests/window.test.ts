@@ -29,23 +29,29 @@ type FakeWindowControl = {
   frame: WindowFrame
   close: ReturnType<typeof vi.fn>
   goto: ReturnType<typeof vi.fn>
+  on: ReturnType<typeof vi.fn>
   end: () => void
   emitDocument: (origin: string) => void
   documentListenerCount: () => number
+  emitPopup: (popup: WindowFrame) => void
+  popupListenerCount: () => number
   events: string[]
 }
 
 const fakeWindow = ({
   backend = 'cloud',
   commitMs = 0,
+  tellsOfPopups = true,
   gotoImpl,
 }: {
   backend?: 'cloud' | 'extension' | undefined
   commitMs?: number
+  tellsOfPopups?: boolean
   gotoImpl?: (url: string, options?: unknown) => Promise<void>
 } = {}): FakeWindowControl => {
   const events: string[] = []
   const docListeners = new Set<(event: { type: 'document', origin: string }) => void>()
+  const popupListeners = new Set<(event: { type: 'popup', popup: WindowFrame }) => void>()
   let resolveClosed!: () => void
   let isClosed = false
   const closed = new Promise<void>((resolve) => {
@@ -67,29 +73,38 @@ const fakeWindow = ({
     if (gotoImpl) await gotoImpl(url, options)
   })
 
+  const on = vi.fn((type: string, listener: (event: never) => void, opts?: { signal?: AbortSignal }) => {
+    if (type === 'popup' && !tellsOfPopups) throw new TypeError("frame.on: the event type must be 'message' or 'document', not \"popup\"")
+    if ((type !== 'document' && type !== 'popup') || opts?.signal?.aborted) return
+    const listeners: Set<(event: never) => void> = type === 'document' ? docListeners : popupListeners
+    listeners.add(listener)
+    opts?.signal?.addEventListener('abort', () => {
+      listeners.delete(listener)
+    }, { once: true })
+  })
+
   const frame = {
     backend: () => backend,
     goto,
     close,
     closed,
-    on: vi.fn((type: string, listener: (event: { type: 'document', origin: string }) => void, opts?: { signal?: AbortSignal }) => {
-      if (type !== 'document' || opts?.signal?.aborted) return
-      docListeners.add(listener)
-      opts?.signal?.addEventListener('abort', () => {
-        docListeners.delete(listener)
-      }, { once: true })
-    }),
+    on,
   } as unknown as WindowFrame
 
   return {
     frame,
     close,
     goto,
+    on,
     end: resolveClosed,
     emitDocument: (origin: string) => {
       for (const listener of docListeners) listener({ type: 'document', origin })
     },
     documentListenerCount: () => docListeners.size,
+    emitPopup: (popup: WindowFrame) => {
+      for (const listener of popupListeners) listener({ type: 'popup', popup })
+    },
+    popupListenerCount: () => popupListeners.size,
     events,
   }
 }
@@ -692,5 +707,142 @@ describe('openAuthWindow with a list of what the account may keep', () => {
     expect(await openAuthWindow(adapter, { client: clientWith(attachFrame) })).toEqual({ status: 'authed', backend: 'cloud' })
     expect(attachFrame.mock.calls).toStrictEqual([[native], [onItsPage]])
     expect(cloud.goto).not.toHaveBeenCalled()
+  })
+})
+
+describe('the windows that a website opens', () => {
+  const signIn = (adapter: Partial<AuthAdapter>, win = fakeWindow()) => {
+    let isDone = false
+    const attachFrame = vi.fn(async () => win.frame)
+    const outcome = openAuthWindow(baseAdapter({ isSignedIn: async () => isDone, ...adapter }), { client: clientWith(attachFrame) })
+    return { win, finish: () => { isDone = true; return hung(outcome) } }
+  }
+  const authed = { status: 'authed', backend: 'cloud' }
+  const listening = (win: FakeWindowControl) => vi.waitFor(() => expect(win.popupListenerCount()).toBe(1))
+
+  it('get the steps of `popup`, each with an origin, a `once` and a `cooldown` of its own, and no step of the app\'s own window', async () => {
+    const names = new Map<WindowFrame, string>()
+    const seen: string[] = []
+    const ownSteps: WindowFrame[] = []
+    const { win, finish } = signIn({
+      onDocument: async ({ frame }) => { ownSteps.push(frame) },
+      onTick: async ({ frame }) => { ownSteps.push(frame) },
+      popup: {
+        onDocument: async ({ frame, origin }, at) => { seen.push(`${names.get(frame)}: document ${origin === at ? at : 'unknown'}`) },
+        onTick: async ({ frame, backend, cookies, origin, once, cooldown }) => {
+          await once('press', async () => { seen.push(`${names.get(frame)}: once on ${origin}, ${backend}, ${cookies}`) })
+          await cooldown('again', 60_000, async () => { seen.push(`${names.get(frame)}: cooldown`) })
+        },
+      },
+    })
+    await listening(win)
+    const popups = ['first', 'second'].map((name) => {
+      const popup = fakeWindow()
+      names.set(popup.frame, name)
+      win.emitPopup(popup.frame)
+      return popup
+    })
+    // a page can take its time, and until then nobody knows whose it is
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(seen).toEqual([])
+    for (const popup of popups) popup.emitDocument(`https://${names.get(popup.frame)}.test`)
+
+    await vi.waitFor(() => expect(seen).toHaveLength(6))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(seen.toSorted()).toEqual(['first', 'second'].flatMap(name => [
+      `${name}: cooldown`, `${name}: document https://${name}.test`, `${name}: once on https://${name}.test, cloud, persistent`,
+    ]))
+    expect(await finish()).toEqual(authed)
+    expect(new Set(ownSteps)).toEqual(new Set([win.frame]))
+    for (const popup of popups) expect(popup.close).not.toHaveBeenCalled()
+  })
+
+  it('never end the sign-in with what fails in them, and get their next steps all the same', async () => {
+    let ticks = 0
+    const { win, finish } = signIn({
+      readTimeoutMs: 20,
+      popup: {
+        onDocument: async () => { throw libError(PERMISSION_DENIED) },
+        onTick: async () => {
+          ticks += 1
+          if (ticks === 1) throw libError(PERMISSION_DENIED)
+          if (ticks === 2) throw libError(LOCATOR_INVALID)
+          if (ticks === 3) throw libError(LOCATOR_UNSUPPORTED)
+          if (ticks === 4) await new Promise(() => {})
+        },
+      },
+    })
+    await listening(win)
+    const popup = fakeWindow()
+    win.emitPopup(popup.frame)
+    popup.emitDocument('https://id.test')
+
+    await vi.waitFor(() => expect(ticks).toBeGreaterThan(5))
+    expect(await finish()).toEqual(authed)
+  })
+
+  it('are left alone once they close, and once the sign-in is over', async () => {
+    const ticks = new Map<WindowFrame, number>()
+    const signals = new Map<WindowFrame, AbortSignal[]>()
+    const ticksOf = ({ frame }: FakeWindowControl) => ticks.get(frame) ?? 0
+    const note = async ({ frame, signal }: AuthStepContext) => { signals.set(frame, [...signals.get(frame) ?? [], signal]) }
+    const { win, finish } = signIn({
+      popup: {
+        onDocument: note,
+        onTick: async (ctx) => {
+          ticks.set(ctx.frame, (ticks.get(ctx.frame) ?? 0) + 1)
+          await note(ctx)
+        },
+      },
+    })
+    await listening(win)
+    const [closing, staying] = [fakeWindow(), fakeWindow()]
+    for (const popup of [closing, staying]) {
+      win.emitPopup(popup.frame)
+      popup.emitDocument('https://id.test')
+    }
+    await vi.waitFor(() => expect(Math.min(ticksOf(closing), ticksOf(staying))).toBeGreaterThan(1))
+
+    closing.end()
+    await vi.waitFor(() => expect(signals.get(closing.frame)!.every(({ aborted }) => aborted)).toBe(true))
+    expect([closing.documentListenerCount(), closing.popupListenerCount()]).toEqual([0, 0])
+    const [last, before] = [ticksOf(closing), ticksOf(staying)]
+    await vi.waitFor(() => expect(ticksOf(staying)).toBeGreaterThan(before + 2))
+    expect(ticksOf(closing)).toBe(last)
+    expect(signals.get(staying.frame)!.some(({ aborted }) => aborted)).toBe(false)
+
+    expect(await finish()).toEqual(authed)
+    expect(signals.get(staying.frame)!.every(({ aborted }) => aborted)).toBe(true)
+    expect([staying, win].flatMap((one) => [one.documentListenerCount(), one.popupListenerCount()])).toEqual([0, 0, 0, 0])
+    const end = ticksOf(staying)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(ticksOf(staying)).toBe(end)
+  })
+
+  it('get the steps too where another such window opened them, also once that one is gone', async () => {
+    const seen: string[] = []
+    const { win, finish } = signIn({ popup: { onDocument: async (_, origin) => { seen.push(origin) } } })
+    await listening(win)
+    const [second, third] = [fakeWindow(), fakeWindow()]
+    win.emitPopup(second.frame)
+    second.emitPopup(third.frame)
+    third.emitDocument('https://third.test')
+    await vi.waitFor(() => expect(seen).toEqual(['https://third.test']))
+    second.end()
+    await vi.waitFor(() => expect(second.documentListenerCount()).toBe(0))
+    third.emitDocument('https://next.test')
+    await vi.waitFor(() => expect(seen).toEqual(['https://third.test', 'https://next.test']))
+    expect(await finish()).toEqual(authed)
+    expect(third.documentListenerCount()).toBe(0)
+  })
+
+  it('are asked for only by an adapter that has steps for them, and missed where `@fkn/lib` does not know of them', async () => {
+    const without = signIn({ onDocument: async () => {} })
+    expect(await without.finish()).toEqual(authed)
+    expect(without.win.on.mock.calls.map(([type]) => type)).toEqual(['document'])
+
+    const older = signIn({ popup: { onTick: async () => {} } }, fakeWindow({ tellsOfPopups: false }))
+    expect(await older.finish()).toEqual(authed)
+    expect(older.win.on.mock.calls.map(([type]) => type)).toEqual(['document', 'popup'])
   })
 })
