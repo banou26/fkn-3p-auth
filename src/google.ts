@@ -24,7 +24,7 @@ export type GoogleRejectedBrowserAssistMode = 'cloud-only' | 'always' | 'off'
  * screen is open: the assists ask whether it is in the document, not whether it is visible.
  */
 export type GooglePasskeySelectors = {
-  /** The screens that ask for a passkey, security key or screen lock: the element around each, or a mark only they hold, without `:has()`. */
+  /** The screens that ask for a passkey, security key or screen lock: the element around each, or a mark only they hold, without `:has()`, `:is()` or `:where()`. */
   passkeyPrompt: string
   /** Nothing is pressed while one of these is there: a method list, a second screen while Google slides, its sign that it is busy. */
   selectionList: string
@@ -194,9 +194,11 @@ export const createGoogleAuthAdapter = <TSession = void>(
   )
   const stepCooldownMs = options.stepCooldownMs ?? DEFAULT_STEP_COOLDOWN_MS
   const ownPrompt = options.selectors?.passkeyPrompt
-  // A mark inside a screen stands for that screen. `:has()` alone looks no further up than the screen, and takes no other `:has()`.
+  // A mark inside a screen stands for that screen. `:has()` alone looks no further up than the screen, and takes no other `:has()`. Firefox
+  // (153) does not look again once a mark inside `:is()` is gone, and hid "Next" on the screen after it, so the plain form is there as well.
+  // It stands last: in front, WebKit (26.5) no longer finds a mark that names its screen.
   const selectors: GooglePasskeySelectors = {
-    ...(ownPrompt ? passkeySelectorsFor(`${ownPrompt}, [data-view-id]:has(:is(${ownPrompt}))`) : GOOGLE_PASSKEY_SELECTORS),
+    ...(ownPrompt ? passkeySelectorsFor(`${ownPrompt}, [data-view-id]:has(:is(${ownPrompt})), [data-view-id]:has(${ownPrompt})`) : GOOGLE_PASSKEY_SELECTORS),
     ...options.selectors,
   }
   const passkeyCss = options.hidePasskeyChoices === false ? '' : selectors.passkeyChoiceCss?.trim()

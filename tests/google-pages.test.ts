@@ -256,6 +256,14 @@ it.for([
   expect(shown()).toEqual(['Next', 'Forgot password?', TRY])
 })
 
+// happy-dom cannot tell the two apart. Browsers find a mark named from above its screen only by the first, and with the first alone Firefox
+// kept "Next" hidden on the screen after the prompt
+it('looks for a mark of the app in both ways that a browser needs', async () => {
+  await helpOn(PASSKEY, { options: { selectors: { passkeyPrompt: 'body .mine' } } })
+  const css = document.querySelector('style')?.textContent
+  expect(css).toContain('[data-view-id]:has(:is(body .mine)), [data-view-id]:has(body .mine)')
+})
+
 it('presses nothing on the password while the text of a prompt slides away in there', async () => {
   const html = screen('mine', '', { primary: 'Continue', secondary: TRY }) + PASSWORD.replace('<input', `${PICTURE}<input`)
   const { pressed } = await helpOn(html, { options: { selectors: { passkeyPrompt: '[data-illustration="passkey"]' } } })
