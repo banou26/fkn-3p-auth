@@ -95,21 +95,23 @@ const LIST = screen('', `<ul>
 const PASSWORD = screen('b5STy', '<input type="password">', { primary: 'Next', secondary: 'Forgot password?' })
 const TRUST = '<div jsname="mFUPlc"><input type="checkbox" checked>Don’t ask again on this device</div>'
 const PICTURE = '<figure data-illustration="passkey"></figure>'
+// Google's own button after too many tries
+const inText = (label: string) => `<button type="button" id="assistiveActionOutOfQuota">${label}</button>`
 const PASSKEY = screen('qBGn2c', PICTURE + TRUST, { primary: 'Continue', secondary: TRY })
 
-type Help = { backend?: AuthBackend | undefined, origin?: string, options?: GoogleAuthAdapterOptions, press?: () => Promise<void> }
+type Help = { backend?: AuthBackend | undefined, origin?: string, options?: GoogleAuthAdapterOptions, asked?: () => Promise<void> }
 
-// The help on a page as it stands: what a person sees of its rows and buttons, and what was pressed for them.
-const helpOn = async (html: string, { origin = G, options = {}, press = async () => {}, ...rest }: Help = {}) => {
+// The help on a page as it stands: what a person sees of its rows and buttons, and what was pressed for them once they had been `asked`.
+const helpOn = async (html: string, { origin = G, options = {}, asked = async () => {}, ...rest }: Help = {}) => {
   const backend = 'backend' in rest ? rest.backend : 'cloud'
   const pressed: (string | undefined)[] = []
   const locator = (selector: string) => ({
     first: () => locator(selector),
     count: async () => document.querySelectorAll(selector).length,
-    click: async () => {
+    click: async ({ reason }: { reason?: string } = {}) => {
+      await asked()
       const element = document.querySelector(selector)
-      pressed.push(element?.matches('button:not([disabled])') ? element.textContent : 'no button')
-      await press()
+      pressed.push(!reason ? 'no reason' : element?.matches('button:not([disabled])') ? element.textContent : 'no button')
     },
   })
   const addStyleTag = async ({ content }: { content: string }) => {
@@ -170,18 +172,28 @@ it.for([
   expect(document.querySelector<HTMLInputElement>('input')?.checked).toBe(true)
 })
 
-it('presses the button of the prompt while the password slides away', async () => {
-  const { pressed, shown } = await helpOn(PASSWORD + PASSKEY)
-  expect(pressed).toEqual([TRY])
+it('waits while the password slides away, and leaves its actions', async () => {
+  const { pressed, shown, tick } = await helpOn(PASSWORD + PASSKEY)
+  expect(pressed).toEqual([])
   expect(shown()).toEqual(['Next', 'Forgot password?', 'Don’t ask again on this device', TRY])
+  document.querySelector('[data-view-id="b5STy"]')?.remove()
+  await tick()
+  expect(pressed).toEqual([TRY])
 })
 
 it.for([
-  ['the prompt to the list', PASSKEY + LIST],
-  ['the list back to the prompt', LIST + PASSKEY],
-  ['the prompt to another way at once', PASSKEY + PASSWORD],
-] as const)('presses nothing while Google slides from %s', async ([, html]) => {
+  ['the prompt slides away before the list', PASSKEY + LIST],
+  ['the list slides away before the prompt', LIST + PASSKEY],
+  ['the prompt slides away before another way', PASSKEY + PASSWORD],
+  ['the methods stand on the prompt itself', screen('qBGn2c', LIST, { primary: 'Continue', secondary: TRY })],
+] as const)('presses nothing while %s', async ([, html]) => {
   expect((await helpOn(html)).pressed).toEqual([])
+})
+
+it('takes only the button of a prompt when the page goes on while FKN asks the person', async () => {
+  const password = screen('b5STy', inText('Forgot password?'), { primary: 'Next', secondary: 'Forgot password?' })
+  const { pressed } = await helpOn(PASSKEY, { asked: async () => { document.body.innerHTML = password + PASSKEY } })
+  expect(pressed).toEqual([TRY])
 })
 
 it('waits while Google works on a press', async () => {
@@ -193,7 +205,7 @@ it('waits while Google works on a press', async () => {
 })
 
 it('takes the button in the text once Google has turned the others off', async () => {
-  const locked = screen('qBGn2c', `<button type="button" id="assistiveActionOutOfQuota">${TRY}</button>`, { primary: 'Continue', secondary: TRY })
+  const locked = screen('qBGn2c', inText(TRY), { primary: 'Continue', secondary: TRY })
   expect((await helpOn(locked.replaceAll('jsname="LgbsSe"', 'disabled'))).pressed).toEqual([TRY])
 })
 
@@ -210,6 +222,7 @@ it.for([
   ['extension', G],
   [undefined, G],
   ['cloud', 'https://www.youtube.com'],
+  ['cloud', 'http://accounts.google.com'],
   ['cloud', ''],
 ] as const)('leaves native and unconfirmed windows alone on backend %s and origin "%s"', async ([backend, origin]) => {
   for (const html of [PASSKEY, LIST]) {
@@ -236,17 +249,24 @@ it.for([
   ['the element around it', '[data-view-id="mine"]'],
   ['a mark inside it', '[data-illustration="passkey"]'],
 ] as const)('takes only the actions of a prompt that the app names itself, by %s', async ([, passkeyPrompt]) => {
-  const html = PASSWORD + screen('mine', PICTURE, { primary: 'Continue', secondary: TRY })
-  const { pressed, shown } = await helpOn(html, { options: { selectors: { passkeyPrompt } } })
+  const mine = screen('mine', PICTURE, { primary: 'Continue', secondary: TRY })
+  const asked = async () => { document.body.innerHTML = PASSWORD + mine }
+  const { pressed, shown } = await helpOn(mine, { options: { selectors: { passkeyPrompt } }, asked })
   expect(pressed).toEqual([TRY])
   expect(shown()).toEqual(['Next', 'Forgot password?', TRY])
 })
 
+it('presses nothing on the password while the text of a prompt slides away in there', async () => {
+  const html = screen('mine', '', { primary: 'Continue', secondary: TRY }) + PASSWORD.replace('<input', `${PICTURE}<input`)
+  const { pressed } = await helpOn(html, { options: { selectors: { passkeyPrompt: '[data-illustration="passkey"]' } } })
+  expect(pressed).toEqual([])
+})
+
 it('presses four times at most, and counts a press that fails', async () => {
   let presses = 0
-  const { pressed, tick } = await helpOn(PASSKEY, { press: async () => { if (++presses > 1) throw new Error('the page moved on') } })
+  const { tick } = await helpOn(PASSKEY, { asked: async () => { if (++presses > 1) throw new Error('the page moved on') } })
   for (let i = 0; i < 6; i += 1) await tick().catch(() => {})
-  expect(pressed).toHaveLength(4)
+  expect(presses).toBe(4)
 })
 
 it('helps on the next document of Google as well', async () => {

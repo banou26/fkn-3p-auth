@@ -24,11 +24,11 @@ export type GoogleRejectedBrowserAssistMode = 'cloud-only' | 'always' | 'off'
  * screen is open: the assists ask whether it is in the document, not whether it is visible.
  */
 export type GooglePasskeySelectors = {
-  /** The screens that ask for a passkey, a security key or the screen lock: the element around each, or a mark only they hold. */
+  /** The screens that ask for a passkey, security key or screen lock: the element around each, or a mark only they hold, without `:has()`. */
   passkeyPrompt: string
-  /** Nothing is pressed while this is there: a method list, the next screen behind a prompt, or the sign that Google is busy. */
+  /** Nothing is pressed while one of these is there: a method list, a second screen while Google slides, its sign that it is busy. */
   selectionList: string
-  /** Looked for inside `passkeyPrompt` when left out: the screen that Google is leaving has a button of the same name. */
+  /** Looked for inside `passkeyPrompt` when left out: every screen of Google has a button of the same name. */
   tryAnotherWay: string
   /** Hides the rows for these on method lists, and the primary action inside `passkeyPrompt`. */
   passkeyChoiceCss: string
@@ -67,13 +67,14 @@ const PASSKEY_VIEWS = [
 const PASSKEY_ROWS = ['2', '32', '53'].map(type => `[data-challengetype="${type}"][data-action="selectchallenge"]`)
 
 // Google slides from one screen (`nUpftc`) to the next, behind it, and keeps both in the document for 0.3 s, longer in a window in the
-// background. Every screen names its actions alike (`Njthtb` the primary, `eBSUOb` the secondary one), so they are looked for inside the
-// prompt alone: the text of the screen before it moves in there for the slide, its actions do not. While Google works on a press, which it
-// marks as busy around the screens (`rZHESd`), it drops every other one. After too many tries it turns the actions of a prompt off and puts
-// a button of its own into the text, `assistiveActionOutOfQuota`.
+// background. For that time the text of the old one stands in the new one, so nothing is pressed until one is left. Nor while Google works
+// on a press, which it marks as busy around the screens (`rZHESd`): it drops every other one. All screens name their actions alike
+// (`Njthtb` the primary, `eBSUOb` the secondary one), so they are looked for inside the prompt alone: a press can wait for the person's
+// answer to FKN's question while the page goes on. After too many tries Google turns the actions of a prompt off and puts a button of its
+// own into the text, `assistiveActionOutOfQuota`.
 const passkeySelectorsFor = (screens: string): GooglePasskeySelectors => ({
   passkeyPrompt: screens,
-  selectionList: `[data-challengetype], :is(${screens}) ~ [jsname="nUpftc"], [jsname="rZHESd"][aria-busy="true"]`,
+  selectionList: '[data-challengetype], [jsname="nUpftc"] ~ [jsname="nUpftc"], [jsname="rZHESd"][aria-busy="true"]',
   tryAnotherWay: `:is(${screens}) [jsname="eBSUOb"] button, :is(${screens}) #assistiveActionOutOfQuota`,
   passkeyChoiceCss: `${[
     ...PASSKEY_ROWS.flatMap(row => [`li:has(${row})`, row]),
@@ -193,8 +194,9 @@ export const createGoogleAuthAdapter = <TSession = void>(
   )
   const stepCooldownMs = options.stepCooldownMs ?? DEFAULT_STEP_COOLDOWN_MS
   const ownPrompt = options.selectors?.passkeyPrompt
+  // A mark inside a screen stands for that screen. `:has()` alone looks no further up than the screen, and takes no other `:has()`.
   const selectors: GooglePasskeySelectors = {
-    ...(ownPrompt ? passkeySelectorsFor(`${ownPrompt}, [data-view-id]:has(${ownPrompt})`) : GOOGLE_PASSKEY_SELECTORS),
+    ...(ownPrompt ? passkeySelectorsFor(`${ownPrompt}, [data-view-id]:has(:is(${ownPrompt}))`) : GOOGLE_PASSKEY_SELECTORS),
     ...options.selectors,
   }
   const passkeyCss = options.hidePasskeyChoices === false ? '' : selectors.passkeyChoiceCss?.trim()
