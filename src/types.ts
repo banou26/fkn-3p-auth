@@ -54,6 +54,7 @@ export type AuthStepContext = {
   cookies: AttachCookies
   /** Origin of the window's current document from its latest `document` event; `''` until one arrives, and always on the extension, which does not report it. */
   origin: string
+  /** Ends with the window, and in `onDocument` with that document. */
   signal: AbortSignal
   once: (stepKey: string, action: () => Promise<void>) => Promise<boolean>
   cooldown: (stepKey: string, cooldownMs: number, action: () => Promise<void>) => Promise<boolean>

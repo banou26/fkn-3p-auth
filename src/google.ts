@@ -24,12 +24,13 @@ export type GoogleRejectedBrowserAssistMode = 'cloud-only' | 'always' | 'off'
  * screen is open: the assists ask whether it is in the document, not whether it is visible.
  */
 export type GooglePasskeySelectors = {
-  /** The screens that ask for a passkey or a security key, each by the element around all of it. */
+  /** The screens that ask for a passkey, a security key or the screen lock: the element around each, or a mark only they hold. */
   passkeyPrompt: string
+  /** Nothing is pressed while this is there: a method list, the next screen behind a prompt, or the sign that Google is busy. */
   selectionList: string
   /** Looked for inside `passkeyPrompt` when left out: the screen that Google is leaving has a button of the same name. */
   tryAnotherWay: string
-  /** Hides the passkey and security-key rows of method lists, and the primary action inside `passkeyPrompt`. */
+  /** Hides the rows for these on method lists, and the primary action inside `passkeyPrompt`. */
   passkeyChoiceCss: string
 }
 
@@ -45,9 +46,9 @@ export type GoogleRejectedBrowserSelectors = {
   revealCss: string
 }
 
-// Google names the screens of its sign-in in `data-view-id`, alike in every language (the method list has no name). These ask for a passkey
-// or a security key, from its public sign-in scripts of 2027-01-02, without those that only Android's own account setup (`sk/mm`) and an
-// old iPhone app (`sk/iossmartlock`) open. Pictures do not tell them: the screens that ask the browser at once have none.
+// Google names the screens of its sign-in in `data-view-id`, alike in every language (the method list has no name). These ask for a
+// passkey, a security key or the screen lock, from its public sign-in scripts of 2027-01-02, without those that only Android's own
+// account setup opens (`sk/mm`). Pictures do not tell them: the screens that ask the browser at once have none.
 const PASSKEY_VIEWS = [
   'qBGn2c', // challenge/pk/presend
   'gcew1d', // challenge/pk
@@ -55,27 +56,32 @@ const PASSKEY_VIEWS = [
   'sm58p', // challenge/sk/presend
   'gm7v4', // challenge/sk/webauthn
   'oFSV3d', // challenge/sk/ioswebauthn
+  'fYqIHe', // challenge/sk/iossmartlock
   'eKcTaf', // challenge/sk/error
+  'W6QCib', // challenge/sdsl, the screen lock: Google asks the browser for it as for a passkey
+  'a0pUnb', // challenge/sdsl/error
 ]
 
-// On a method list 53 is the passkey and 2 the security key. "Try another way" is a row there too, which carries the type of the screen
-// before it and another action (seen live on 2026-12-30).
-const PASSKEY_ROWS = ['2', '53'].map(type => `[data-challengetype="${type}"][data-action="selectchallenge"]`)
+// On a method list 53 is the passkey, 2 the security key and 32 the screen lock. "Try another way" is a row there too, which carries the
+// type of the screen before it and another action (seen live on 2026-12-30).
+const PASSKEY_ROWS = ['2', '32', '53'].map(type => `[data-challengetype="${type}"][data-action="selectchallenge"]`)
 
-// Google slides from one screen to the next and keeps both in the document for 0.3 s, longer in a window in the background. Every
-// screen names its actions alike (`Njthtb` the primary, `eBSUOb` the secondary one), so they are looked for inside the prompt alone: the
-// text of the screen before it moves in there for the slide, its actions do not.
-const passkeySelectorsFor = (passkeyPrompt: string): GooglePasskeySelectors => ({
-  passkeyPrompt,
-  selectionList: '[data-challengetype]',
-  tryAnotherWay: `:is(${passkeyPrompt}) [jsname="eBSUOb"] button`,
+// Google slides from one screen (`nUpftc`) to the next, behind it, and keeps both in the document for 0.3 s, longer in a window in the
+// background. Every screen names its actions alike (`Njthtb` the primary, `eBSUOb` the secondary one), so they are looked for inside the
+// prompt alone: the text of the screen before it moves in there for the slide, its actions do not. While Google works on a press, which it
+// marks as busy around the screens (`rZHESd`), it drops every other one. After too many tries it turns the actions of a prompt off and puts
+// a button of its own into the text, `assistiveActionOutOfQuota`.
+const passkeySelectorsFor = (screens: string): GooglePasskeySelectors => ({
+  passkeyPrompt: screens,
+  selectionList: `[data-challengetype], :is(${screens}) ~ [jsname="nUpftc"], [jsname="rZHESd"][aria-busy="true"]`,
+  tryAnotherWay: `:is(${screens}) [jsname="eBSUOb"] button, :is(${screens}) #assistiveActionOutOfQuota`,
   passkeyChoiceCss: `${[
     ...PASSKEY_ROWS.flatMap(row => [`li:has(${row})`, row]),
-    `:is(${passkeyPrompt}) [jsname="Njthtb"]`,
+    `:is(${screens}) [jsname="Njthtb"]`,
   ].join(', ')} { display: none !important; }`,
 })
 
-/** Default passkey selectors for Google's sign-in method lists and the screens that ask for a passkey or a security key. */
+/** Default passkey selectors for Google's method lists and the screens that ask for a passkey, a security key or the screen lock. */
 export const GOOGLE_PASSKEY_SELECTORS: GooglePasskeySelectors =
   passkeySelectorsFor(PASSKEY_VIEWS.map(view => `[data-view-id="${view}"]`).join(', '))
 
@@ -161,8 +167,8 @@ const isThere = async (frame: WindowFrame, selector: string): Promise<boolean> =
  * - On `accounts.google.com` only, hides Google's rejected-browser screen via severity-0
  *   `addStyleTag`, clicks `"Try again"` with cooldown and retry cap, and reveals the screen after
  *   cooldown if still rejected past the retry budget.
- * - On cloud documents of `accounts.google.com` only, hides unavailable passkey and security-key rows
- *   on Google's method lists, and on every screen that asks for a passkey or a security key hides the
+ * - On cloud documents of `accounts.google.com` only, hides the rows for a passkey, a security key and
+ *   the screen lock on Google's method lists, and on every screen that asks for one of them hides the
  *   primary action and clicks the secondary one ("Try another way") with cooldown and a per-window cap.
  *   It leaves native windows and documents without a confirmed Google origin or cloud backend alone,
  *   and never changes the remembered-device checkbox or completes a verification step.
@@ -186,8 +192,9 @@ export const createGoogleAuthAdapter = <TSession = void>(
     DEFAULT_MAX_REJECTED_BROWSER_RETRIES,
   )
   const stepCooldownMs = options.stepCooldownMs ?? DEFAULT_STEP_COOLDOWN_MS
+  const ownPrompt = options.selectors?.passkeyPrompt
   const selectors: GooglePasskeySelectors = {
-    ...passkeySelectorsFor(options.selectors?.passkeyPrompt || GOOGLE_PASSKEY_SELECTORS.passkeyPrompt),
+    ...(ownPrompt ? passkeySelectorsFor(`${ownPrompt}, [data-view-id]:has(${ownPrompt})`) : GOOGLE_PASSKEY_SELECTORS),
     ...options.selectors,
   }
   const passkeyCss = options.hidePasskeyChoices === false ? '' : selectors.passkeyChoiceCss?.trim()

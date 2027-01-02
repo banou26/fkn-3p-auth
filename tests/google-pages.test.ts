@@ -71,12 +71,13 @@ it.for([
 })
 
 const G = 'https://accounts.google.com'
+const TRY = 'Try another way'
 
 // Google's screens, cut down from what its public sign-in scripts of 2027-01-02 build: each in an element that names it (the method list
 // has no name), with its actions.
-const action = (jsname: string, label: string) => `<div jsname="${jsname}"><button type="button" jsname="LgbsSe"><span>${label}</span></button></div>`
-const screen = (view: string, inside: string, { primary, secondary }: { primary?: string, secondary?: string } = {}) => `<c-wiz${view && ` data-view-id="${view}"`}><main jsname="bN97Pc">${inside}
-  <div jsname="DH6Rkf">${secondary ? `<div jsname="QkNstf">${action('eBSUOb', secondary)}</div>` : ''}${primary ? `<div jsname="DhK0U">${action('Njthtb', primary)}</div>` : ''}</div>
+const action = (jsname: string, label = '') => label && `<div jsname="${jsname}"><button type="button" jsname="LgbsSe"><span>${label}</span></button></div>`
+const screen = (view: string, inside: string, { primary, secondary }: { primary?: string, secondary?: string } = {}) => `<c-wiz jsname="nUpftc"${view && ` data-view-id="${view}"`}><main jsname="bN97Pc">${inside}
+  <div jsname="DH6Rkf"><div jsname="DhK0U"><div jsname="k77Iif">${action('Njthtb', primary)}</div><div jsname="QkNstf">${action('eBSUOb', secondary)}</div></div></div>
 </main></c-wiz>`
 const row = (type: string, label: string, does = 'selectchallenge') =>
   `<li><div role="link" tabindex="0" data-action="${does}" data-challengetype="${type}">${label}</div></li>`
@@ -85,28 +86,29 @@ const LIST = screen('', `<ul>
   ${row('53', 'Use your passkey')}
   ${row('1', 'Enter your password')}
   ${row('2', 'Use your Security Key')}
+  ${row('32', 'Confirm your screen lock')}
   ${row('37', 'Get a one-time security code')}
   ${row('9', 'Get a verification code by text message')}
   ${row('39', 'Tap Yes on your phone')}
-  ${row('53', 'Try another way', 'accountrecovery')}
+  ${row('53', TRY, 'accountrecovery')}
 </ul>`)
 const PASSWORD = screen('b5STy', '<input type="password">', { primary: 'Next', secondary: 'Forgot password?' })
 const TRUST = '<div jsname="mFUPlc"><input type="checkbox" checked>Don’t ask again on this device</div>'
-const PASSKEY = screen('qBGn2c', `<figure data-illustration="passkey"></figure>${TRUST}`, { primary: 'Continue', secondary: 'Try another way' })
+const PICTURE = '<figure data-illustration="passkey"></figure>'
+const PASSKEY = screen('qBGn2c', PICTURE + TRUST, { primary: 'Continue', secondary: TRY })
 
 type Help = { backend?: AuthBackend | undefined, origin?: string, options?: GoogleAuthAdapterOptions, press?: () => Promise<void> }
 
 // The help on a page as it stands: what a person sees of its rows and buttons, and what was pressed for them.
 const helpOn = async (html: string, { origin = G, options = {}, press = async () => {}, ...rest }: Help = {}) => {
   const backend = 'backend' in rest ? rest.backend : 'cloud'
-  document.head.innerHTML = ''
-  document.body.innerHTML = html
   const pressed: (string | undefined)[] = []
   const locator = (selector: string) => ({
     first: () => locator(selector),
     count: async () => document.querySelectorAll(selector).length,
     click: async () => {
-      pressed.push(document.querySelector(selector)?.textContent)
+      const element = document.querySelector(selector)
+      pressed.push(element?.matches('button:not([disabled])') ? element.textContent : 'no button')
       await press()
     },
   })
@@ -124,54 +126,80 @@ const helpOn = async (html: string, { origin = G, options = {}, press = async ()
   }) as unknown as AuthStepContext
   const frame = { backend: () => backend, locator, addStyleTag }
   const adapter = createGoogleAuthAdapter({ loginLinkSelector: '', assistRejectedBrowser: 'off', ...options })
+  let ofDocument = new AbortController()
+  const open = async (page: string) => {
+    ofDocument.abort()
+    ofDocument = new AbortController()
+    document.head.innerHTML = ''
+    document.body.innerHTML = page
+    await adapter.onDocument?.(contextOf(ofDocument.signal), origin)
+  }
   const context = contextOf(new AbortController().signal)
-  await adapter.onDocument?.(context, origin)
   const tick = async () => { await adapter.onTick?.(context) }
+  await open(html)
   await tick()
   const shown = () => [...document.querySelectorAll<HTMLElement>('li > div, button, [jsname="mFUPlc"]')].filter((element) => {
     for (let at: HTMLElement | null = element; at; at = at.parentElement) if (getComputedStyle(at).display === 'none') return false
     return true
   }).map(element => element.textContent)
-  return { pressed, shown, tick, adapter, contextOf }
+  return { pressed, shown, open, tick, adapter, contextOf }
 }
 
-it('hides the passkey and the security key from a list of methods, and leaves the choice to the person', async () => {
+it('hides the passkey, the security key and the screen lock from a list of methods, and leaves the choice to the person', async () => {
   const { pressed, shown } = await helpOn(LIST)
-  expect(shown()).toEqual([
-    'Enter your password', 'Get a one-time security code', 'Get a verification code by text message', 'Tap Yes on your phone', 'Try another way',
-  ])
+  expect(shown()).toEqual(['Enter your password', 'Get a one-time security code', 'Get a verification code by text message', 'Tap Yes on your phone', TRY])
   expect(pressed).toEqual([])
 })
 
 it.for([
-  ['the passkey prompt', 'qBGn2c', 'Continue'],
-  ['the passkey prompt that lists the passkeys', 'qBGn2c', undefined],
-  ['the screen that asks for the passkey at once', 'gcew1d', undefined],
-  ['its error', 'cmjrAf', 'Try again'],
-  ['the security key prompt', 'sm58p', 'Yes'],
-  ['the screen that asks for the security key at once', 'gm7v4', undefined],
-  ['the same on an iPhone', 'oFSV3d', undefined],
-  ['its error', 'eKcTaf', 'Try again'],
-] as const)('goes on from %s (%s)', async ([, view, primary]) => {
-  const { pressed, shown } = await helpOn(screen(view, TRUST, { ...(primary ? { primary } : {}), secondary: 'Try another way' }))
-  expect(pressed).toEqual(['Try another way'])
-  expect(shown()).toEqual(['Don’t ask again on this device', 'Try another way'])
+  ['the passkey prompt', PASSKEY],
+  ['the passkey prompt that lists the passkeys', screen('qBGn2c', TRUST, { secondary: TRY })],
+  ['the screen that asks for the passkey at once', screen('gcew1d', TRUST, { secondary: TRY })],
+  ['its error', screen('cmjrAf', TRUST, { primary: 'Try again', secondary: TRY })],
+  ['the security key prompt', screen('sm58p', TRUST, { primary: 'Yes', secondary: TRY })],
+  ['the screen that asks for the security key at once', screen('gm7v4', TRUST, { secondary: TRY })],
+  ['the same on an iPhone', screen('oFSV3d', TRUST, { primary: 'Next', secondary: TRY })],
+  ['the same in an iPhone app', screen('fYqIHe', TRUST, { secondary: TRY })],
+  ['the error of the security key', screen('eKcTaf', TRUST, { primary: 'Try again', secondary: TRY })],
+  ['the prompt for the screen lock', screen('W6QCib', TRUST, { primary: 'Continue', secondary: TRY })],
+  ['its error too', screen('a0pUnb', TRUST, { primary: 'Try again', secondary: TRY })],
+] as const)('goes on from %s', async ([, html]) => {
+  const { pressed, shown } = await helpOn(html)
+  expect(pressed).toEqual([TRY])
+  expect(shown()).toEqual(['Don’t ask again on this device', TRY])
   expect(document.querySelector<HTMLInputElement>('input')?.checked).toBe(true)
 })
 
-it.for([
-  ['forward', PASSWORD + PASSKEY],
-  ['back', PASSKEY + PASSWORD],
-] as const)('presses the button of the prompt while Google slides %s between it and the password', async ([, html]) => {
-  const { pressed, shown } = await helpOn(html)
-  expect(pressed).toEqual(['Try another way'])
-  expect(shown()).toEqual(expect.arrayContaining(['Next', 'Forgot password?']))
-  expect(shown()).not.toContain('Continue')
+it('presses the button of the prompt while the password slides away', async () => {
+  const { pressed, shown } = await helpOn(PASSWORD + PASSKEY)
+  expect(pressed).toEqual([TRY])
+  expect(shown()).toEqual(['Next', 'Forgot password?', 'Don’t ask again on this device', TRY])
 })
 
 it.for([
-  ['the password', PASSWORD, ['Forgot password?', 'Next']],
-  ['a one-time security code', screen('Ojhzv', '<figure data-illustration="securityKeyOtpInputId"></figure>', { primary: 'Next', secondary: 'Try another way' }), ['Try another way', 'Next']],
+  ['the prompt to the list', PASSKEY + LIST],
+  ['the list back to the prompt', LIST + PASSKEY],
+  ['the prompt to another way at once', PASSKEY + PASSWORD],
+] as const)('presses nothing while Google slides from %s', async ([, html]) => {
+  expect((await helpOn(html)).pressed).toEqual([])
+})
+
+it('waits while Google works on a press', async () => {
+  const { pressed, tick } = await helpOn(`<div jsname="rZHESd" aria-busy="true">${PASSKEY}</div>`)
+  expect(pressed).toEqual([])
+  document.querySelector('[jsname="rZHESd"]')?.removeAttribute('aria-busy')
+  await tick()
+  expect(pressed).toEqual([TRY])
+})
+
+it('takes the button in the text once Google has turned the others off', async () => {
+  const locked = screen('qBGn2c', `<button type="button" id="assistiveActionOutOfQuota">${TRY}</button>`, { primary: 'Continue', secondary: TRY })
+  expect((await helpOn(locked.replaceAll('jsname="LgbsSe"', 'disabled'))).pressed).toEqual([TRY])
+})
+
+it.for([
+  ['the password', PASSWORD, ['Next', 'Forgot password?']],
+  ['a one-time security code', screen('Ojhzv', '<figure data-illustration="securityKeyOtpInputId"></figure>', { primary: 'Next', secondary: TRY }), ['Next', TRY]],
 ] as const)('leaves the screen for %s as it is', async ([, html, actions]) => {
   const { pressed, shown } = await helpOn(html)
   expect(pressed).toEqual([])
@@ -191,20 +219,27 @@ it.for([
   }
 })
 
+it.for(['passkeyPrompt', 'selectionList', 'tryAnotherWay'] as const)('presses nothing once an app has emptied %s', async (name) => {
+  expect((await helpOn(PASSKEY, { options: { selectors: { [name]: '' } } })).pressed).toEqual([])
+})
+
 it("keeps the choices with hidePasskeyChoices: false and still goes on, and takes 'always' as 'cloud-only'", async () => {
   const kept = await helpOn(PASSKEY, { options: { hidePasskeyChoices: false } })
   expect(kept.shown()).toContain('Continue')
-  expect(kept.pressed).toEqual(['Try another way'])
+  expect(kept.pressed).toEqual([TRY])
   const always = await helpOn(PASSKEY, { options: { assistPasskey: 'always' } })
   expect(always.shown()).not.toContain('Continue')
-  expect(always.pressed).toEqual(['Try another way'])
+  expect(always.pressed).toEqual([TRY])
 })
 
-it('looks for the actions inside a prompt that the app names itself', async () => {
-  const html = screen('mine', '', { primary: 'Continue', secondary: 'Try another way' }) + PASSWORD
-  const { pressed, shown } = await helpOn(html, { options: { selectors: { passkeyPrompt: '[data-view-id="mine"]' } } })
-  expect(pressed).toEqual(['Try another way'])
-  expect(shown()).toEqual(['Try another way', 'Forgot password?', 'Next'])
+it.for([
+  ['the element around it', '[data-view-id="mine"]'],
+  ['a mark inside it', '[data-illustration="passkey"]'],
+] as const)('takes only the actions of a prompt that the app names itself, by %s', async ([, passkeyPrompt]) => {
+  const html = PASSWORD + screen('mine', PICTURE, { primary: 'Continue', secondary: TRY })
+  const { pressed, shown } = await helpOn(html, { options: { selectors: { passkeyPrompt } } })
+  expect(pressed).toEqual([TRY])
+  expect(shown()).toEqual(['Next', 'Forgot password?', TRY])
 })
 
 it('presses four times at most, and counts a press that fails', async () => {
@@ -214,10 +249,18 @@ it('presses four times at most, and counts a press that fails', async () => {
   expect(pressed).toHaveLength(4)
 })
 
+it('helps on the next document of Google as well', async () => {
+  const { pressed, shown, open, tick } = await helpOn(PASSWORD)
+  await open(PASSKEY)
+  await tick()
+  expect(pressed).toEqual([TRY])
+  expect(shown()).not.toContain('Continue')
+})
+
 it.for([G, 'https://www.youtube.com'])('keeps helping when an app hands on a document of %s that has already gone', async (late) => {
   const { pressed, tick, adapter, contextOf } = await helpOn(PASSWORD)
   await adapter.onDocument?.(contextOf(AbortSignal.abort(), late), late)
   document.body.innerHTML = PASSKEY
   await tick()
-  expect(pressed).toEqual(['Try another way'])
+  expect(pressed).toEqual([TRY])
 })
